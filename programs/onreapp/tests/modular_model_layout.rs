@@ -27,6 +27,7 @@ fn model_account_wire_sizes_are_fixed() {
     check_layout::<model::OfferConfig>(335);
     check_layout::<model::FulfillmentRequest>(89);
     check_layout::<model::ManagedTokenSupplyExclusions>(698);
+    check_layout::<model::WhitelistEntry>(65);
 }
 
 #[test]
@@ -55,6 +56,7 @@ fn model_accounts_cannot_be_mistaken_for_legacy_accounts() {
         model::OfferConfig::DISCRIMINATOR,
         model::FulfillmentRequest::DISCRIMINATOR,
         model::ManagedTokenSupplyExclusions::DISCRIMINATOR,
+        model::WhitelistEntry::DISCRIMINATOR,
     ];
     for (index, discriminator) in target.iter().enumerate() {
         assert!(!legacy.contains(discriminator));
@@ -74,6 +76,7 @@ fn enum_ordinals_remain_stable_for_pda_seeds_and_clients() {
         (encode(model::PricingDenomination::Usd), 0),
         (encode(model::OfferAccess::Permissioned), 0),
         (encode(model::OfferAccess::Permissionless), 1),
+        (encode(model::OfferAccess::Whitelisted), 2),
         (encode(model::OfferExecution::Instant), 0),
         (encode(model::OfferExecution::Worker), 1),
         (encode(model::OfferDirection::AssetToManaged), 0),
@@ -127,6 +130,7 @@ fn configuration_seed_layouts_are_disjoint() {
         layout(new::BUFFER_RESERVE, 32),
         layout(new::BUFFER_MANAGEMENT, 32),
         layout(new::BUFFER_PERFORMANCE, 32),
+        layout(new::WHITELIST, 32 + 32),
     ];
     let mut previous: Vec<_> = [
         legacy::STATE,
