@@ -26,19 +26,30 @@ apply to actual issuance, including BUFFER accrual, not inventory transfers.
 Source and destination can reference the same authority: their token accounts
 still differ because one holds the output mint and the other holds the input mint.
 
-For buys, the destination's generic Liquidity VaultConfig `refill_target_bps`
-retains its existing meaning: a percentage of circulating-supply TVL, not a
-percentage of each payment. After BUFFER accrual and before user issuance:
+For buys, the destination's generic Liquidity VaultConfig sets two values:
+
+- `refill_target_bps`: the threshold, as a percentage of circulating-supply TVL.
+- `refill_share_bps`: the percentage of each buy's net input sent to the vault
+  while it is below that threshold.
+
+After BUFFER accrual and before user issuance:
 
 ```
-refill = min(net_asset_input, max(TVL_asset_target - destination_asset_balance, 0))
+share    = floor(net_asset_input * refill_share_bps / 10_000)
+refill   = min(share, max(TVL_asset_target - destination_asset_balance, 0))
 proceeds = net_asset_input - refill
 ```
 
-An absent destination, a zero target, or an already met target produces no refill.
+For example, with a 30% share and no fee, a 10,000 USDC buy sends 3,000 to the
+Liquidity vault and 7,000 to proceeds. If the vault is only 2,000 short of its
+threshold, it gets 2,000 and proceeds get 8,000. A 100% share fills the whole
+deficit first.
+
+An absent destination, a zero target, a zero share, or an already met target
+produces no refill.
 Legacy ConfigurableVault and redemption custody have zero modular refill target.
 For sells, the destination receives the entire net managed input regardless of
-its target percentage. This preserves managed supply and permits inventory reuse.
+its target and share. This preserves managed supply and permits inventory reuse.
 
 Prop AMM pricing is unchanged: buys use destination asset liquidity and its target;
 sells use source asset liquidity and its target. Prop AMM buys therefore require
