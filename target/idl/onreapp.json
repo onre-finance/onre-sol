@@ -405,6 +405,92 @@
       ]
     },
     {
+      "name": "add_to_whitelist",
+      "docs": [
+        "Whitelists `user` on a Whitelisted offer by creating its `WhitelistEntry`; boss only."
+      ],
+      "discriminator": [
+        157,
+        211,
+        52,
+        54,
+        144,
+        81,
+        5,
+        55
+      ],
+      "accounts": [
+        {
+          "name": "offer_config"
+        },
+        {
+          "name": "whitelist_entry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  104,
+                  105,
+                  116,
+                  101,
+                  108,
+                  105,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "offer_config"
+              },
+              {
+                "kind": "arg",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "user",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "burn_for_nav_increase",
       "docs": [
         "Burns ONyc from the BUFFER reserve vault to preserve NAV after an asset-base adjustment.",
@@ -10228,6 +10314,54 @@
       ]
     },
     {
+      "name": "remove_from_whitelist",
+      "docs": [
+        "Removes a user from an offer's whitelist by closing its `WhitelistEntry`; boss only."
+      ],
+      "discriminator": [
+        7,
+        144,
+        216,
+        239,
+        243,
+        236,
+        193,
+        235
+      ],
+      "accounts": [
+        {
+          "name": "whitelist_entry",
+          "writable": true
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "set_buffer_fee_config",
       "docs": [
         "Sets BUFFER fee split parameters.",
@@ -16762,6 +16896,19 @@
         119,
         77
       ]
+    },
+    {
+      "name": "WhitelistEntry",
+      "discriminator": [
+        51,
+        70,
+        173,
+        81,
+        219,
+        192,
+        234,
+        62
+      ]
     }
   ],
   "events": [
@@ -17923,6 +18070,32 @@
       ]
     },
     {
+      "name": "WhitelistEntryAddedEvent",
+      "discriminator": [
+        228,
+        71,
+        76,
+        220,
+        241,
+        217,
+        239,
+        176
+      ]
+    },
+    {
+      "name": "WhitelistEntryRemovedEvent",
+      "discriminator": [
+        18,
+        150,
+        87,
+        98,
+        42,
+        215,
+        131,
+        51
+      ]
+    },
+    {
       "name": "WorkerUpdatedEvent",
       "discriminator": [
         190,
@@ -18781,6 +18954,11 @@
       "code": 6168,
       "name": "ManagedTokenStillInUse",
       "msg": "Managed token must be disabled, with no per-mint BUFFER and no market stats selected"
+    },
+    {
+      "code": 6169,
+      "name": "NotWhitelisted",
+      "msg": "Whitelisted offers require the user's whitelist entry"
     }
   ],
   "types": [
@@ -20919,6 +21097,9 @@
           },
           {
             "name": "Permissionless"
+          },
+          {
+            "name": "Whitelisted"
           }
         ]
       }
@@ -23568,6 +23749,93 @@
           },
           {
             "name": "Haircut"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WhitelistEntry",
+      "docs": [
+        "One user's standing access to one Whitelisted offer. PDA",
+        "`[\"whitelist\", offer_config, user]`: the boss creates it to add the user",
+        "and closes it to remove them. `user` is whoever signs `take_offer`, wallet or PDA."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "offer_config",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WhitelistEntryAddedEvent",
+      "docs": [
+        "`user` can now take `offer_config`."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "offer_config",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "whitelist_entry",
+            "type": "pubkey"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WhitelistEntryRemovedEvent",
+      "docs": [
+        "`user` can no longer take `offer_config`; the entry's rent went back to the boss."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "offer_config",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "whitelist_entry",
+            "type": "pubkey"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
           }
         ]
       }
