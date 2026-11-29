@@ -265,14 +265,14 @@ pub mod onreapp {
         configuration::create_offer_config(ctx, instance_id, access, execution)
     }
 
-    /// Grants `user` access to an Allowlisted offer by creating its `OfferPermission`; boss only.
-    pub fn grant_offer_permission(ctx: Context<GrantOfferPermission>, user: Pubkey) -> Result<()> {
-        configuration::grant_offer_permission(ctx, user)
+    /// Whitelists `user` on a Whitelisted offer by creating its `WhitelistEntry`; boss only.
+    pub fn add_to_whitelist(ctx: Context<AddToWhitelist>, user: Pubkey) -> Result<()> {
+        configuration::add_to_whitelist(ctx, user)
     }
 
-    /// Revokes an `OfferPermission` by closing it; boss only.
-    pub fn revoke_offer_permission(ctx: Context<RevokeOfferPermission>) -> Result<()> {
-        configuration::revoke_offer_permission(ctx)
+    /// Removes a user from an offer's whitelist by closing its `WhitelistEntry`; boss only.
+    pub fn remove_from_whitelist(ctx: Context<RemoveFromWhitelist>) -> Result<()> {
+        configuration::remove_from_whitelist(ctx)
     }
 
     /// Replaces an offer's Pricer, quoter, pressure link, fee config and vaults with

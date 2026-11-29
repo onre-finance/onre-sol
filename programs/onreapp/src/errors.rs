@@ -344,6 +344,6 @@ pub enum OnreError {
     CannotUnregisterOnyc,
     #[msg("Managed token must be disabled, with no per-mint BUFFER and no market stats selected")]
     ManagedTokenStillInUse,
-    #[msg("Allowlisted offers require the user's offer permission account")]
-    PermissionRequired,
+    #[msg("Whitelisted offers require the user's whitelist entry")]
+    NotWhitelisted,
 }

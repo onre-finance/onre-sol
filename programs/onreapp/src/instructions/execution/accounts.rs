@@ -324,7 +324,7 @@ pub(crate) struct Execution<'a, 'info> {
 /// Where the gross input comes from and the output goes, by execution mode.
 #[derive(Clone, Copy)]
 pub(crate) enum Route<'a, 'info> {
-    /// Permissioned or allowlisted instant: the signing user's own ATAs.
+    /// Permissioned or whitelisted instant: the signing user's own ATAs.
     Direct {
         input: &'a InterfaceAccount<'info, TokenAccount>,
         output: &'a InterfaceAccount<'info, TokenAccount>,

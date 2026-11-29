@@ -138,8 +138,8 @@ pub fn create_fulfillment_request(
         &a.state,
         &a.instructions_sysvar,
         approval_message.as_ref(),
-        // shortcut: Allowlisted Worker offers fail closed here; add the optional
-        // `permission` account as on `take_offer` when one is needed.
+        // shortcut: Whitelisted Worker offers fail closed here; add the optional
+        // whitelist entry as on `take_offer` when one is needed.
         false,
     )?;
     transfer_tokens(

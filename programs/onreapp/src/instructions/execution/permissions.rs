@@ -1,6 +1,6 @@
 use super::{Execution, Route};
 use crate::{
-    model::{OfferAccess, OfferPermission},
+    model::{OfferAccess, WhitelistEntry},
     state::State,
     utils::{approver::approver_utils::verify_approval_message_generic, ApprovalMessage},
     OnreError,
@@ -9,7 +9,7 @@ use anchor_lang::prelude::*;
 
 /// The offer's stored access mode selects authorization: permissioned offers need
 /// an approver-signed approval for `user`, permissionless offers reject one,
-/// allowlisted offers need the user's validated `OfferPermission`. Used by
+/// whitelisted offers need the user's validated `WhitelistEntry`. Used by
 /// `take_offer` and by `create_fulfillment_request`.
 pub(crate) fn authorize(
     program_id: &Pubkey,
@@ -18,12 +18,12 @@ pub(crate) fn authorize(
     state: &State,
     instructions_sysvar: &UncheckedAccount,
     approval: Option<&ApprovalMessage>,
-    has_permission: bool,
+    whitelisted: bool,
 ) -> Result<()> {
     match access {
-        // An approval is not bound to an offer, so it never opens an allowlisted one.
-        OfferAccess::Allowlisted => {
-            require!(has_permission, OnreError::PermissionRequired);
+        // An approval is not bound to an offer, so it never opens a whitelisted one.
+        OfferAccess::Whitelisted => {
+            require!(whitelisted, OnreError::NotWhitelisted);
             Ok(())
         }
         OfferAccess::Permissioned => verify_approval_message_generic(
@@ -41,18 +41,18 @@ pub(crate) fn authorize(
     }
 }
 
-/// Whether `account` is `user`'s live `OfferPermission` for `offer_config`. Only the
-/// boss-only grant creates program-owned accounts of this type, with these fields
-/// taken from its PDA seeds; a revoked one is closed and no longer program-owned.
+/// Whether `account` is `user`'s live `WhitelistEntry` for `offer_config`. Only the
+/// boss-only `add_to_whitelist` creates program-owned accounts of this type, with these
+/// fields taken from its PDA seeds; a removed one is closed and no longer program-owned.
 /// Passed as the first remaining account, so the `take_offer` account list is unchanged.
-pub(super) fn holds_permission(
+pub(super) fn is_whitelisted(
     account: Option<&AccountInfo>,
     offer_config: &Pubkey,
     user: &Pubkey,
 ) -> bool {
     account.is_some_and(|info| {
         info.owner == &crate::ID
-            && OfferPermission::try_deserialize(&mut &info.data.borrow()[..])
+            && WhitelistEntry::try_deserialize(&mut &info.data.borrow()[..])
                 .is_ok_and(|p| p.offer_config == *offer_config && p.user == *user)
     })
 }

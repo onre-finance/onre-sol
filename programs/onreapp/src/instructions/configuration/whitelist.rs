@@ -1,8 +1,8 @@
-//! Boss-only allowlist of an offer's users: grant creates the user's
-//! `OfferPermission`, revoke closes it.
+//! Boss-only whitelist of an offer's users: adding creates the user's
+//! `WhitelistEntry`, removing closes it.
 use crate::{
     constants::seeds::STATE,
-    model::{seeds::OFFER_PERMISSION, OfferConfig, OfferPermission},
+    model::{seeds::WHITELIST, OfferConfig, WhitelistEntry},
     state::State,
     OnreError,
 };
@@ -10,17 +10,17 @@ use anchor_lang::prelude::*;
 
 #[derive(Accounts)]
 #[instruction(user: Pubkey)]
-pub struct GrantOfferPermission<'info> {
+pub struct AddToWhitelist<'info> {
     pub offer_config: Box<Account<'info, OfferConfig>>,
 
     #[account(
         init,
         payer = boss,
-        space = 8 + OfferPermission::INIT_SPACE,
-        seeds = [OFFER_PERMISSION, offer_config.key().as_ref(), user.as_ref()],
+        space = 8 + WhitelistEntry::INIT_SPACE,
+        seeds = [WHITELIST, offer_config.key().as_ref(), user.as_ref()],
         bump
     )]
-    pub permission: Account<'info, OfferPermission>,
+    pub whitelist_entry: Account<'info, WhitelistEntry>,
 
     #[account(seeds = [STATE], bump = state.bump, has_one = boss @ OnreError::InvalidBoss)]
     pub state: Box<Account<'info, State>>,
@@ -31,19 +31,19 @@ pub struct GrantOfferPermission<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn grant_offer_permission(ctx: Context<GrantOfferPermission>, user: Pubkey) -> Result<()> {
-    ctx.accounts.permission.set_inner(OfferPermission {
+pub fn add_to_whitelist(ctx: Context<AddToWhitelist>, user: Pubkey) -> Result<()> {
+    ctx.accounts.whitelist_entry.set_inner(WhitelistEntry {
         offer_config: ctx.accounts.offer_config.key(),
         user,
-        bump: ctx.bumps.permission,
+        bump: ctx.bumps.whitelist_entry,
     });
     Ok(())
 }
 
 #[derive(Accounts)]
-pub struct RevokeOfferPermission<'info> {
+pub struct RemoveFromWhitelist<'info> {
     #[account(mut, close = boss)]
-    pub permission: Account<'info, OfferPermission>,
+    pub whitelist_entry: Account<'info, WhitelistEntry>,
 
     #[account(seeds = [STATE], bump = state.bump, has_one = boss @ OnreError::InvalidBoss)]
     pub state: Box<Account<'info, State>>,
@@ -52,6 +52,6 @@ pub struct RevokeOfferPermission<'info> {
     pub boss: Signer<'info>,
 }
 
-pub fn revoke_offer_permission(_ctx: Context<RevokeOfferPermission>) -> Result<()> {
+pub fn remove_from_whitelist(_ctx: Context<RemoveFromWhitelist>) -> Result<()> {
     Ok(())
 }

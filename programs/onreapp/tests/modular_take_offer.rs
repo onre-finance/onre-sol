@@ -13,8 +13,6 @@ mod mint_limits;
 mod mint_multisig;
 #[path = "modular_take_offer/prop_amm.rs"]
 mod modular_prop_amm;
-#[path = "modular_take_offer/offer_permission.rs"]
-mod offer_permission;
 #[path = "modular_take_offer/permissionless.rs"]
 mod permissionless;
 #[path = "modular_take_offer/pricer_vectors.rs"]
@@ -23,6 +21,8 @@ mod pricer_vectors;
 mod supply_exclusions;
 #[path = "modular_take_offer/vault_roles.rs"]
 mod vault_roles;
+#[path = "modular_take_offer/whitelist.rs"]
+mod whitelist;
 
 use anchor_lang::{
     AccountDeserialize, AccountSerialize, AnchorDeserialize, InstructionData, ToAccountMetas,
