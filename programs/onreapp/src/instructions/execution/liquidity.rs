@@ -14,6 +14,7 @@ use anchor_spl::{
 pub(super) struct VaultContext {
     pub balance: u64,
     pub refill_target_bps: u16,
+    pub refill_share_bps: u16,
 }
 
 pub(super) struct LiquidityContext {
@@ -91,18 +92,21 @@ fn validate_role(
         value.amount
     };
     let data = vault.try_borrow_data()?;
-    let refill_target_bps = if data.starts_with(VaultConfig::DISCRIMINATOR) {
-        VaultConfig::try_deserialize(&mut data.as_ref())?.refill_target_bps
+    let (refill_target_bps, refill_share_bps) = if data.starts_with(VaultConfig::DISCRIMINATOR) {
+        let config = VaultConfig::try_deserialize(&mut data.as_ref())?;
+        (config.refill_target_bps, config.refill_share_bps)
     } else {
-        0
+        (0, 0)
     };
     require!(
-        refill_target_bps <= crate::constants::MAX_BASIS_POINTS,
+        refill_target_bps <= crate::constants::MAX_BASIS_POINTS
+            && refill_share_bps <= crate::constants::MAX_BASIS_POINTS,
         OnreError::InvalidAmount
     );
     Ok(VaultContext {
         balance,
         refill_target_bps,
+        refill_share_bps,
     })
 }
 
@@ -148,8 +152,9 @@ pub(super) fn consume<'info>(
     )
 }
 
-/// Deposit input into the exact configured destination. Buys call with the TVL
-/// refill deficit; sells call with the full net managed input instead of burning.
+/// Deposit input into the exact configured destination. Buys call with the refill
+/// share of the net input, capped by the TVL refill deficit; sells call with the
+/// full net managed input instead of burning.
 pub(super) fn deposit_destination<'info>(
     a: &Execution<'_, 'info>,
     input: &InterfaceAccount<'info, TokenAccount>,

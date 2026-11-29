@@ -13,6 +13,7 @@ pub(super) struct ExecutionPlan {
     pub kind: QuoterKind,
     pub destination_balance: u64,
     pub destination_target_bps: u16,
+    pub destination_share_bps: u16,
     pub curve_balance: u64,
     pub curve_target_bps: u16,
 }
@@ -70,6 +71,7 @@ pub(super) fn validate(
         kind: a.config.quoter.kind,
         destination_balance: liquidity.destination.balance,
         destination_target_bps: liquidity.destination.refill_target_bps,
+        destination_share_bps: liquidity.destination.refill_share_bps,
         curve_balance: match a.config.offer_config.direction {
             OfferDirection::AssetToManaged => liquidity.destination.balance,
             OfferDirection::ManagedToAsset => liquidity.source.balance,

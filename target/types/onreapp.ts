@@ -3339,6 +3339,10 @@ export type Onreapp = {
         {
           "name": "refillTargetBps",
           "type": "u16"
+        },
+        {
+          "name": "refillShareBps",
+          "type": "u16"
         }
       ]
     },
@@ -15793,7 +15797,8 @@ export type Onreapp = {
     {
       "name": "updateVaultConfig",
       "docs": [
-        "Updates a VaultConfig's withdrawal destination and refill target; boss only."
+        "Updates a VaultConfig's withdrawal destination, refill target and refill share;",
+        "boss only."
       ],
       "discriminator": [
         122,
@@ -15842,6 +15847,10 @@ export type Onreapp = {
         },
         {
           "name": "refillTargetBps",
+          "type": "u16"
+        },
+        {
+          "name": "refillShareBps",
           "type": "u16"
         }
       ]
@@ -23405,6 +23414,15 @@ export type Onreapp = {
             "name": "refillTargetBps",
             "docs": [
               "Liquidity target as a fraction of managed-token TVL; zero disables refill."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "refillShareBps",
+            "docs": [
+              "Share of a buy's net input routed to this vault as its destination, capped",
+              "by the remaining refill deficit; the rest goes to proceeds. Zero disables",
+              "buy refills, 10,000 fills the whole deficit first."
             ],
             "type": "u16"
           },

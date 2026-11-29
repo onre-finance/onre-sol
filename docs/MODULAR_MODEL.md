@@ -102,7 +102,7 @@ the domain paths such as `model::pricer::Pricer`.
 | Quoter | Quoter | Kind, instance ID, enabled, bump. |
 | PropAmmState | PropAmmState | Parent quoter, bound asset/managed pair, embedded config, rolling volumes, previous directional net volumes, epoch, buy/sell counts, bump. |
 | FeeConfig | FeeConfig | Instance ID, Fee vault reference, input-token decimals, basis points, minimum input fee, enabled, bump. |
-| ConfigurableVault | VaultConfig | Kind, instance ID, withdrawal destination, refill target, bump. |
+| ConfigurableVault | VaultConfig | Kind, instance ID, withdrawal destination, refill target, refill share (Solana-only), bump. |
 | BufferState | ManagedTokenBufferState | Managed mint, three vault references, supply baseline, watermark, accrual time, APR, fee settings, bump. |
 | OfferConfig | OfferConfig | Directed mint pair, instance ID, access, execution, direction, pricer/quoter/pressure-state/fee/proceeds/source/destination references, decimals, enabled, bump. |
 | FulfillmentRequest | FulfillmentRequest | Offer, user, numeric request ID, gross input, fulfilled gross input, bump. |
@@ -178,14 +178,14 @@ repeat creation; shared accounts are not implicitly initialized or overwritten b
 | `unregister_managed_token` | Closes the registration of a token that never went live (disabled, no per-mint BUFFER, no market stats selected; never ONyc) and refunds its rent to the boss, so a wrongly registered mint can be used as an offer asset again. Offers that still reference it stop executing; its Pricers, Quoters and supply exclusions stay. Emits `ManagedTokenUnregisteredEvent`. |
 | `create_pricer` | Creates an enabled instance with zero vectors; `add_pricer_vector` schedules prices. |
 | `create_quoter` | Creates enabled dispatch configuration for one kind and instance ID. |
-| `create_vault_config` | Creates a vault authority/config with a nonzero destination; creates no ATA. Refill targets are allowed only for Liquidity and cannot exceed 10,000 bps. |
+| `create_vault_config` | Creates a vault authority/config with a nonzero destination; creates no ATA. Refill targets and refill shares are allowed only for Liquidity and cannot exceed 10,000 bps. |
 | `create_fee_config` | Requires an existing generic `["vault", Fee, id]` vault (not a BUFFER fee vault, which can withdraw only its managed mint; `update_fee_config` applies the same rule) and binds the policy to input-token decimals (at most 18, immutable); percentage fees are capped at 1,000 bps and the minimum is stored in base units of a token with those decimals. |
 | `create_prop_amm_state` | Requires an enabled PropAmm quoter, a registered managed mint, and a boss-selected external mint. Validates curve/cadence/epoch settings and creates zero pressure with the current timestamp. Repeat creation cannot rebind the pair. |
 | `create_offer_config` | Takes a boss-chosen `instance_id` that, with the mint pair, derives the offer address. Requires exactly one registered managed mint and a Pricer for it. The boss chooses the external mint in the Pricer's denomination. Validates mint decimals, enabled components, Prop AMM pair binding, and vault kinds. |
 | `set_managed_token_enabled` / `set_pricer_enabled` / `set_quoter_enabled` / `set_fee_config_enabled` / `set_offer_config_enabled` | Boss-only enable/disable of a component (`NoChange` on a no-op, one event per kind). A disabled component fails execution and creation checks that require it; nothing else changes. |
 | `update_offer_config` | Boss-only replacement of an offer's Pricer (any enabled instance of its managed mint), quoter, pressure link, fee config, proceeds vault and source/destination vaults with the creation rules. Mints, instance ID, access, execution and direction stay immutable. |
 | `update_fee_config` | Boss-only replacement of basis points, minimum fee and Fee-kind vault with the creation rules; instance, token decimals and enabled flag unchanged. |
-| `update_vault_config` | Boss-only replacement of withdrawal destination and refill target with the creation rules; kind and instance unchanged. Also applies to BUFFER vaults, whose destination is the boss at initialization. |
+| `update_vault_config` | Boss-only replacement of withdrawal destination, refill target and refill share with the creation rules; kind and instance unchanged. Also applies to BUFFER vaults, whose destination is the boss at initialization. |
 | `update_prop_amm_config` | Boss-only replacement of curve, cadence, epoch and wall settings with the creation limits; the bound pair and accumulated pressure are kept. |
 | `unset_managed_token_market_stats` | Boss-only reset of the MarketStats selection to default (reporting disabled); the MarketStats account is untouched. |
 | `switch_onyc_buffer_to_per_mint` | Boss-only, one-way: accrues the ONyc legacy singleton BUFFER up to now, has the initialized per-mint BUFFER take over its settings and watermark from the current supply, and makes it the only active ONyc BUFFER. |
@@ -316,7 +316,9 @@ is authoritative, replacing the EVM `(vaultId, token)` logical-balance mapping.
 Withdrawal destinations are token-account owners; payouts use their ATA for the
 selected mint. The implemented withdrawal policy is permissionless for Fee and Proceeds,
 and boss-controlled for Liquidity, BufferReserve and Haircut, always to that destination.
-Liquidity refill targets live on the Liquidity vault, with zero disabling refill.
+Liquidity refill targets and refill shares live on the Liquidity vault. A buy sends
+the share of its net input to its destination vault, capped by the deficit to the
+target; zero in either disables buy refills.
 Sharing a Liquidity vault across managed tokens also shares actual asset liquidity;
 separate instances are needed when each token must have independent liquidity.
 An offer may also explicitly reuse a legacy ConfigurableVault and its asset ATA,
