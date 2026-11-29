@@ -157,7 +157,10 @@ fn buys_refill_only_the_selected_vault_before_mint_and_route_excess_to_proceeds(
 }
 
 #[test]
-fn refill_uses_post_buffer_supply_but_does_not_count_the_pending_user_mint() {
+/// As on EVM, the refill target uses the supply before this execution's BUFFER
+/// accrual (10 ONyc at NAV 2: 10% of 20 USDC), not after it (11 ONyc: 2.2 USDC),
+/// and never the user's pending mint. The accrual itself still runs first.
+fn refill_uses_pre_buffer_supply_and_does_not_count_the_pending_user_mint() {
     let mut f = Fixture::new(false, false);
     f.seed_tokens(f.mint, f.boss.pubkey(), 10_000_000_000);
     init_buffer(&mut f);
@@ -175,8 +178,8 @@ fn refill_uses_post_buffer_supply_but_does_not_count_the_pending_user_mint() {
     advance_clock_by(&mut f.svm, 31_536_000);
     let instruction = f.take(5_000_000, 1);
     let event = executed_event(&f.send_without_approval(instruction).unwrap());
-    assert_eq!(event.liquidity_refill_amount, 2_200_000);
-    assert_eq!(event.proceeds_amount, 2_750_000);
+    assert_eq!(event.liquidity_refill_amount, 2_000_000);
+    assert_eq!(event.proceeds_amount, 2_950_000);
     assert_eq!(
         f.balance(f.mint, f.buffer_vaults()[0], f.token_program),
         1_000_000_000
