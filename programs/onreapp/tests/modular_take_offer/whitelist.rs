@@ -26,7 +26,8 @@ fn add(
 
 /// `take_offer` on the selected offer, with `entry` as the remaining account.
 fn take(f: &Fixture, entry: Option<Pubkey>) -> Instruction {
-    let mut instruction = f.take(GROSS, 0);
+    let direction = read::<OfferConfig>(&f.svm, f.offer).direction;
+    let mut instruction = f.take(gross(direction), 0);
     instruction
         .accounts
         .extend(entry.map(|key| AccountMeta::new_readonly(key, false)));
@@ -49,32 +50,49 @@ fn assert_denied(result: Result<TransactionMetadata, FailedTransactionMetadata>)
 
 const GROSS: u64 = 100_000_000;
 
-/// A NAV sell offer behind approvals, its reference execution for `f.user`, and a
-/// whitelisted twin with the same Pricer, quoter, fee and custody, selected as
-/// `f.offer`. Returns `(permissioned, whitelisted, reference)`.
-fn whitelisted_twin(f: &mut Fixture) -> (Pubkey, Pubkey, OfferExecutedEvent) {
-    let instruction = f.take(2_000_000, 990_000_000);
-    f.send(instruction).unwrap();
-    f.create_route(
-        OfferDirection::ManagedToAsset,
-        OfferMode::Permissioned,
-        QuoterKind::Nav,
-        true,
-    );
-    f.seed_tokens(f.asset, vault(VaultKind::Liquidity), 2_000_000);
+/// Gross input per trade: 100 ONyc on sells, 2 USDG on buys.
+fn gross(direction: OfferDirection) -> u64 {
+    match direction {
+        OfferDirection::AssetToManaged => 2_000_000,
+        OfferDirection::ManagedToAsset => GROSS,
+    }
+}
+
+/// A NAV offer behind approvals in `direction`, its reference execution for
+/// `f.user`, and a whitelisted twin with the same Pricer, quoter, fee and custody,
+/// selected as `f.offer`. Returns `(permissioned, whitelisted, reference)`.
+fn whitelisted_twin(
+    f: &mut Fixture,
+    direction: OfferDirection,
+) -> (Pubkey, Pubkey, OfferExecutedEvent) {
+    // The fixture starts on a permissioned NAV buy; a sell needs its own route,
+    // ONyc for the user and asset liquidity.
+    if direction == OfferDirection::ManagedToAsset {
+        let instruction = f.take(2_000_000, 990_000_000);
+        f.send(instruction).unwrap();
+        f.create_route(
+            OfferDirection::ManagedToAsset,
+            OfferMode::Permissioned,
+            QuoterKind::Nav,
+            true,
+        );
+        f.seed_tokens(f.asset, vault(VaultKind::Liquidity), 2_000_000);
+    }
     let permissioned = f.offer;
 
-    // Reference: the same NAV sell through today's approval-gated offer.
-    let instruction = f.take(GROSS, 0);
+    // Reference: the same NAV trade through today's approval-gated offer.
+    let instruction = f.take(gross(direction), 0);
     let reference_event = executed_event(&f.send(instruction).unwrap());
 
     // A whitelisted twin of that offer: same Pricer, quoter, fee and custody.
     let config: OfferConfig = read(&f.svm, permissioned);
-    let offer = offer_pda(f.mint, f.asset, 9);
+    assert_eq!(config.direction, direction);
+    let (token_in, token_out, _, _) = f.pair(direction);
+    let offer = offer_pda(token_in, token_out, 9);
     let instruction = ix(
         accounts::CreateOfferConfig {
-            token_in_mint: f.mint,
-            token_out_mint: f.asset,
+            token_in_mint: token_in,
+            token_out_mint: token_out,
             managed_token: managed(f.mint),
             asset_managed_registration: managed(f.asset),
             pricer: config.pricer,
@@ -82,9 +100,9 @@ fn whitelisted_twin(f: &mut Fixture) -> (Pubkey, Pubkey, OfferExecutedEvent) {
             prop_amm_state: None,
             fee_config: config.fee_config,
             proceeds_vault: config.proceeds_vault,
-            source_vault: Some(config.source_vault),
-            destination_vault: None,
-            haircut_vault: None,
+            source_vault: config.source_vault(),
+            destination_vault: config.destination_vault(),
+            haircut_vault: config.haircut_vault(),
             offer_config: offer,
             state: find_state_pda().0,
             boss: f.boss.pubkey(),
@@ -105,7 +123,8 @@ fn whitelisted_twin(f: &mut Fixture) -> (Pubkey, Pubkey, OfferExecutedEvent) {
 #[test]
 fn whitelisted_offer_requires_the_users_whitelist_entry_and_charges_only_the_base_fee() {
     let mut f = Fixture::new(false, false);
-    let (permissioned, offer, reference_event) = whitelisted_twin(&mut f);
+    let (permissioned, offer, reference_event) =
+        whitelisted_twin(&mut f, OfferDirection::ManagedToAsset);
     let boss = f.boss.insecure_clone();
     let user = f.user.pubkey();
     let own = entry(offer, user);
@@ -202,9 +221,21 @@ fn whitelisted_offer_requires_the_users_whitelist_entry_and_charges_only_the_bas
 const ROUTER: Pubkey = Pubkey::new_from_array([7; 32]);
 
 #[test]
-fn a_router_pda_whitelisted_on_the_offer_trades_for_its_users_through_cpi() {
+fn a_whitelisted_router_pda_buys_for_its_users_through_cpi() {
+    trade_through_router(OfferDirection::AssetToManaged);
+}
+
+#[test]
+fn a_whitelisted_router_pda_sells_for_its_users_through_cpi() {
+    trade_through_router(OfferDirection::ManagedToAsset);
+}
+
+/// The router PDA, whitelisted on the offer, trades for an end user who only signs
+/// the transaction; our program sees the PDA as `user`, with its ATAs and entry.
+fn trade_through_router(direction: OfferDirection) {
     let mut f = Fixture::new(false, false);
-    let (_, offer, reference) = whitelisted_twin(&mut f);
+    let (_, offer, reference) = whitelisted_twin(&mut f, direction);
+    let (token_in, token_out, in_program, out_program) = f.pair(direction);
     let boss = f.boss.insecure_clone();
     f.svm
         .add_program(ROUTER, include_bytes!("../fixtures/pda_router.so"))
@@ -224,11 +255,9 @@ fn a_router_pda_whitelisted_on_the_offer_trades_for_its_users_through_cpi() {
             },
         )
         .unwrap();
-    f.seed_tokens(f.mint, router, GROSS);
-    f.seed_tokens(f.asset, router, 0);
+    f.seed_tokens(token_in, router, gross(direction));
+    f.seed_tokens(token_out, router, 0);
 
-    // The router's instruction: the end user only signs the transaction; the
-    // offer sees the router PDA as `user`, with the PDA's ATAs and whitelist entry.
     let end_user = f.user.insecure_clone();
     let through_router = |f: &Fixture| {
         let mut inner = take(f, Some(entry(offer, router)));
@@ -266,7 +295,7 @@ fn a_router_pda_whitelisted_on_the_offer_trades_for_its_users_through_cpi() {
     add(&mut f, offer, router, &boss).unwrap();
     // `user` pays for any missing account, and a program-owned PDA cannot pay:
     // the router's output ATA must exist before it trades.
-    let output_ata = derive_ata(&router, &f.asset, &f.asset_program);
+    let output_ata = derive_ata(&router, &token_out, &out_program);
     let ata = f.svm.get_account(&output_ata).unwrap();
     f.svm.set_account(output_ata, Account::default()).unwrap();
     let instruction = through_router(&f);
@@ -282,27 +311,33 @@ fn a_router_pda_whitelisted_on_the_offer_trades_for_its_users_through_cpi() {
         .any(|log| log == &format!("Program {ATA_PROGRAM_ID} failed: invalid program argument")));
     f.svm.set_account(output_ata, ata).unwrap();
 
-    let before = f.balance(f.mint, end_user.pubkey(), f.token_program);
+    // Whitelisted: the trade goes through at the approval-gated offer's price.
+    let end_user_before = (
+        f.balance(token_in, end_user.pubkey(), in_program),
+        f.balance(token_out, end_user.pubkey(), out_program),
+    );
     let instruction = through_router(&f);
     let event = executed_event(&f.send_v0_signed(instruction, None, &end_user).unwrap());
     assert_eq!(
-        (event.user, event.access),
-        (router, OfferAccess::Whitelisted)
+        (event.user, event.access, event.direction),
+        (router, OfferAccess::Whitelisted, direction)
     );
     assert_eq!(
-        (event.fee_amount, event.amount_out),
-        (reference.fee_amount, reference.amount_out)
+        (event.gross_input_amount, event.fee_amount, event.amount_out),
+        (gross(direction), reference.fee_amount, reference.amount_out)
     );
-    // Settled directly with the router PDA's accounts; the end user's own
-    // accounts are untouched, and the router forwards the output itself.
-    assert_eq!(f.balance(f.mint, router, f.token_program), 0);
+    assert!(event.amount_out > 0);
+    // Settled directly with the router PDA's ATAs: its whole input is spent and it
+    // holds exactly the output, which the router forwards itself. The end user's
+    // own accounts are untouched.
+    assert_eq!(f.balance(token_in, router, in_program), 0);
+    assert_eq!(f.balance(token_out, router, out_program), event.amount_out);
     assert_eq!(
-        f.balance(f.asset, router, f.asset_program),
-        event.amount_out
-    );
-    assert_eq!(
-        f.balance(f.mint, end_user.pubkey(), f.token_program),
-        before
+        (
+            f.balance(token_in, end_user.pubkey(), in_program),
+            f.balance(token_out, end_user.pubkey(), out_program),
+        ),
+        end_user_before
     );
 
     // The router's entry does not open the offer to anyone calling directly.
