@@ -20935,8 +20935,9 @@ export type Onreapp = {
         "One immutable directed mint pair, access and execution mode, with replaceable",
         "component references.",
         "",
-        "The boss selects the external asset. Pricer replacements must match the managed",
-        "mint and the currently selected Pricer's denomination."
+        "The boss selects the external asset. A Pricer, at creation or replacement, must",
+        "be enabled and price the offer's managed mint. Its denomination is not checked:",
+        "`PricingDenomination::Usd` is the only one; adding another needs that check."
       ],
       "type": {
         "kind": "struct",
