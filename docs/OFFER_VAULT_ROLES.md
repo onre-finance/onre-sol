@@ -32,7 +32,8 @@ For buys, the destination's generic Liquidity VaultConfig sets two values:
 - `refill_share_bps`: the percentage of each buy's net input sent to the vault
   while it is below that threshold.
 
-After BUFFER accrual and before user issuance:
+At quote time, before this execution's BUFFER accrual and before user issuance
+(the TVL uses the pre-accrual circulating supply, as on EVM):
 
 ```
 share    = floor(net_asset_input * refill_share_bps / 10_000)
