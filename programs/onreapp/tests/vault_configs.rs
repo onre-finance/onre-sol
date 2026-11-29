@@ -110,6 +110,7 @@ impl Fixture {
                 instance_id: 7,
                 withdrawal_destination: self.destination,
                 refill_target_bps: 0,
+                refill_share_bps: 0,
             },
         );
         send_tx(&mut self.svm, &[instruction], &[&self.boss]).unwrap();

@@ -2340,7 +2340,8 @@ export type Onreapp = {
         {
           "name": "escrowTokenIn",
           "docs": [
-            "The request's input-mint ATA, holding the escrowed input until filled."
+            "The request's input-mint ATA, holding the escrowed input until filled. Accepted",
+            "if someone created it first, so its predictable address cannot block the ID."
           ],
           "writable": true,
           "pda": {
@@ -2356,6 +2357,71 @@ export type Onreapp = {
               {
                 "kind": "account",
                 "path": "tokenInMint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "tokenOutMint"
+        },
+        {
+          "name": "userTokenOut",
+          "docs": [
+            "The user's output ATA, created here at the user's expense so fills never pay",
+            "its rent: the worker would otherwise fund a new account on every partial fill",
+            "after the user closes it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "account",
+                "path": "tokenOutProgram"
+              },
+              {
+                "kind": "account",
+                "path": "tokenOutMint"
               }
             ],
             "program": {
@@ -2421,13 +2487,17 @@ export type Onreapp = {
         {
           "name": "user",
           "docs": [
-            "Pays the request and escrow rent, refunded when the request closes."
+            "Pays the request and escrow rent, refunded when the request closes, and the",
+            "output ATA if missing."
           ],
           "writable": true,
           "signer": true
         },
         {
           "name": "tokenInProgram"
+        },
+        {
+          "name": "tokenOutProgram"
         },
         {
           "name": "associatedTokenProgram",
@@ -3268,6 +3338,10 @@ export type Onreapp = {
         },
         {
           "name": "refillTargetBps",
+          "type": "u16"
+        },
+        {
+          "name": "refillShareBps",
           "type": "u16"
         }
       ]
@@ -4471,6 +4545,11 @@ export type Onreapp = {
         },
         {
           "name": "userTokenOut",
+          "docs": [
+            "The user's output ATA, created at request creation. Never created here, so the",
+            "worker cannot be made to fund it; if the user closed it, the fill fails and the",
+            "request can be cancelled."
+          ],
           "writable": true,
           "pda": {
             "seeds": [
@@ -5259,99 +5338,6 @@ export type Onreapp = {
         {
           "name": "amount",
           "type": "u64"
-        }
-      ]
-    },
-    {
-      "name": "grantOfferPermission",
-      "docs": [
-        "Grants `user` access to an Allowlisted offer by creating its `OfferPermission`; boss only."
-      ],
-      "discriminator": [
-        30,
-        143,
-        137,
-        190,
-        165,
-        189,
-        156,
-        216
-      ],
-      "accounts": [
-        {
-          "name": "offerConfig"
-        },
-        {
-          "name": "permission",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  111,
-                  102,
-                  102,
-                  101,
-                  114,
-                  95,
-                  112,
-                  101,
-                  114,
-                  109,
-                  105,
-                  115,
-                  115,
-                  105,
-                  111,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "offerConfig"
-              },
-              {
-                "kind": "arg",
-                "path": "user"
-              }
-            ]
-          }
-        },
-        {
-          "name": "state",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "boss",
-          "writable": true,
-          "signer": true,
-          "relations": [
-            "state"
-          ]
-        },
-        {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
-        }
-      ],
-      "args": [
-        {
-          "name": "user",
-          "type": "pubkey"
         }
       ]
     },
@@ -7055,7 +7041,9 @@ export type Onreapp = {
             "Program-derived account that serves as the mint authority",
             "",
             "This PDA must be the current mint authority for the ONyc token.",
-            "Validated to ensure the program has permission to mint tokens."
+            "Validated to ensure the program has permission to mint tokens.",
+            "Before the ONyc BUFFER switch it must be the direct mint authority; after it,",
+            "the configured program minter (direct or mint multisig) is checked in the handler."
           ],
           "pda": {
             "seeds": [
@@ -7152,6 +7140,88 @@ export type Onreapp = {
         },
         {
           "name": "circulatingSupplyExcludedBalance"
+        },
+        {
+          "name": "managedToken",
+          "docs": [
+            "ONyc's `ManagedTokenConfig`: per-mint caps and the configured mint multisig."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  110,
+                  97,
+                  103,
+                  101,
+                  100,
+                  95,
+                  116,
+                  111,
+                  107,
+                  101,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mintMultisig",
+          "docs": [
+            "equal it. See `utils::program_minter`."
+          ],
+          "optional": true
+        },
+        {
+          "name": "perMintBufferState",
+          "docs": [
+            "owner, discriminator and embedded mint."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "bufferPricer",
+          "docs": [
+            "Canonical USD instance-zero Pricer driving the per-mint BUFFER."
+          ],
+          "optional": true
+        },
+        {
+          "name": "perMintReserveToken",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "perMintManagementToken",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "perMintPerformanceToken",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "managedMarketStats",
+          "docs": [
+            "refresh; `None` when nothing or the legacy singleton is selected."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "supplyExclusions",
+          "optional": true
         }
       ],
       "args": [
@@ -10164,54 +10234,6 @@ export type Onreapp = {
       ]
     },
     {
-      "name": "revokeOfferPermission",
-      "docs": [
-        "Revokes an `OfferPermission` by closing it; boss only."
-      ],
-      "discriminator": [
-        47,
-        32,
-        11,
-        193,
-        8,
-        13,
-        206,
-        83
-      ],
-      "accounts": [
-        {
-          "name": "permission",
-          "writable": true
-        },
-        {
-          "name": "state",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "boss",
-          "writable": true,
-          "signer": true,
-          "relations": [
-            "state"
-          ]
-        }
-      ],
-      "args": []
-    },
-    {
       "name": "setBufferFeeConfig",
       "docs": [
         "Sets BUFFER fee split parameters.",
@@ -12535,6 +12557,10 @@ export type Onreapp = {
         },
         {
           "name": "boss",
+          "docs": [
+            "Pays for any per-mint BUFFER vault ATA that does not exist yet."
+          ],
+          "writable": true,
           "signer": true,
           "relations": [
             "state"
@@ -12634,6 +12660,286 @@ export type Onreapp = {
         {
           "name": "bufferState",
           "writable": true
+        },
+        {
+          "name": "reserveVault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  102,
+                  102,
+                  101,
+                  114,
+                  95,
+                  114,
+                  101,
+                  115,
+                  101,
+                  114,
+                  118,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "managementFeeVault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  102,
+                  102,
+                  101,
+                  114,
+                  95,
+                  109,
+                  97,
+                  110,
+                  97,
+                  103,
+                  101,
+                  109,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "performanceFeeVault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  102,
+                  102,
+                  101,
+                  114,
+                  95,
+                  112,
+                  101,
+                  114,
+                  102,
+                  111,
+                  114,
+                  109,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "reserveToken",
+          "docs": [
+            "The per-mint BUFFER vaults' ONyc ATAs, created at the boss's expense when",
+            "missing: every ONyc supply change after the switch accrues into them."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "reserveVault"
+              },
+              {
+                "kind": "account",
+                "path": "tokenProgram"
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "managementToken",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "managementFeeVault"
+              },
+              {
+                "kind": "account",
+                "path": "tokenProgram"
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "performanceToken",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "performanceFeeVault"
+              },
+              {
+                "kind": "account",
+                "path": "tokenProgram"
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "associatedTokenProgram",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": []
@@ -14407,6 +14713,105 @@ export type Onreapp = {
       "args": []
     },
     {
+      "name": "unregisterManagedToken",
+      "docs": [
+        "Removes a disabled managed-token registration that has no per-mint BUFFER and",
+        "no market stats selected, refunding its rent; ONyc cannot be removed. Boss only."
+      ],
+      "discriminator": [
+        162,
+        245,
+        247,
+        223,
+        110,
+        217,
+        197,
+        29
+      ],
+      "accounts": [
+        {
+          "name": "managedToken",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  110,
+                  97,
+                  103,
+                  101,
+                  100,
+                  95,
+                  116,
+                  111,
+                  107,
+                  101,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "managedToken.managedMint",
+                "account": "managedTokenConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "bufferState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  102,
+                  102,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "managedToken.managedMint",
+                "account": "managedTokenConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "unsetManagedTokenMarketStats",
       "docs": [
         "Clears the managed token's MarketStats selection; boss only."
@@ -15392,7 +15797,8 @@ export type Onreapp = {
     {
       "name": "updateVaultConfig",
       "docs": [
-        "Updates a VaultConfig's withdrawal destination and refill target; boss only."
+        "Updates a VaultConfig's withdrawal destination, refill target and refill share;",
+        "boss only."
       ],
       "discriminator": [
         122,
@@ -15441,6 +15847,10 @@ export type Onreapp = {
         },
         {
           "name": "refillTargetBps",
+          "type": "u16"
+        },
+        {
+          "name": "refillShareBps",
           "type": "u16"
         }
       ]
@@ -16243,19 +16653,6 @@ export type Onreapp = {
       ]
     },
     {
-      "name": "offerPermission",
-      "discriminator": [
-        123,
-        172,
-        58,
-        17,
-        252,
-        38,
-        192,
-        159
-      ]
-    },
-    {
       "name": "permissionlessAuthority",
       "discriminator": [
         241,
@@ -16853,6 +17250,19 @@ export type Onreapp = {
         206,
         19,
         77
+      ]
+    },
+    {
+      "name": "managedTokenUnregisteredEvent",
+      "discriminator": [
+        220,
+        197,
+        136,
+        143,
+        94,
+        73,
+        101,
+        39
       ]
     },
     {
@@ -18345,8 +18755,38 @@ export type Onreapp = {
     },
     {
       "code": 6162,
-      "name": "permissionRequired",
-      "msg": "Allowlisted offers require the user's offer permission account"
+      "name": "perMintBufferAccountsRequired",
+      "msg": "ONyc after the one-way BUFFER switch requires the per-mint BUFFER accounts"
+    },
+    {
+      "code": 6163,
+      "name": "mintMultisigBeforeBufferSwitch",
+      "msg": "ONyc multisig minting requires the one-way BUFFER switch first"
+    },
+    {
+      "code": 6164,
+      "name": "marketStatsNotForToken",
+      "msg": "Market stats account does not belong to this managed token"
+    },
+    {
+      "code": 6165,
+      "name": "pricerAprTooHigh",
+      "msg": "Pricer vector APR exceeds the maximum (100%)"
+    },
+    {
+      "code": 6166,
+      "name": "bufferReserveExcludedFromSupply",
+      "msg": "The BUFFER reserve is excluded from circulating supply; burning it would not raise NAV"
+    },
+    {
+      "code": 6167,
+      "name": "cannotUnregisterOnyc",
+      "msg": "ONyc cannot be unregistered"
+    },
+    {
+      "code": 6168,
+      "name": "managedTokenStillInUse",
+      "msg": "Managed token must be disabled, with no per-mint BUFFER and no market stats selected"
     }
   ],
   "types": [
@@ -18631,6 +19071,10 @@ export type Onreapp = {
         "fields": [
           {
             "name": "tokenInMint",
+            "docs": [
+              "Input mint of the legacy offer that valued the accrual; when a modular path",
+              "accrues the legacy singleton before the switch, the canonical Pricer instead."
+            ],
             "type": "pubkey"
           },
           {
@@ -19408,6 +19852,14 @@ export type Onreapp = {
             "type": "bool"
           },
           {
+            "name": "surplusAmount",
+            "docs": [
+              "Unsolicited input found in the escrow at the final fill and swept to the fee",
+              "vault; zero otherwise."
+            ],
+            "type": "u64"
+          },
+          {
             "name": "timestamp",
             "type": "i64"
           }
@@ -19743,7 +20195,9 @@ export type Onreapp = {
             "name": "maxSupply",
             "docs": [
               "Program-controlled issuance limits in mint base units; zero disables a limit.",
-              "SPL mints cannot enforce these limits on other mint authorities."
+              "Modular instructions read only these, for every mint including ONyc; the",
+              "global `State` limits bind only the legacy ONyc instructions. SPL mints",
+              "cannot enforce these limits on other mint authorities."
             ],
             "type": "u64"
           },
@@ -20056,6 +20510,30 @@ export type Onreapp = {
           {
             "name": "slot",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "managedTokenUnregisteredEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "managedToken",
+            "type": "pubkey"
+          },
+          {
+            "name": "managedMint",
+            "type": "pubkey"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
           }
         ]
       }
@@ -20447,9 +20925,6 @@ export type Onreapp = {
           },
           {
             "name": "permissionless"
-          },
-          {
-            "name": "allowlisted"
           }
         ]
       }
@@ -20925,31 +21400,6 @@ export type Onreapp = {
               "Whether the offer allows permissionless operations"
             ],
             "type": "bool"
-          }
-        ]
-      }
-    },
-    {
-      "name": "offerPermission",
-      "docs": [
-        "One user's standing access to one Allowlisted offer. PDA",
-        "`[\"offer_permission\", offer_config, user]`: the boss creates it to grant and",
-        "closes it to revoke. `user` is whoever signs `take_offer`, wallet or PDA."
-      ],
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "offerConfig",
-            "type": "pubkey"
-          },
-          {
-            "name": "user",
-            "type": "pubkey"
-          },
-          {
-            "name": "bump",
-            "type": "u8"
           }
         ]
       }
@@ -22964,6 +23414,15 @@ export type Onreapp = {
             "name": "refillTargetBps",
             "docs": [
               "Liquidity target as a fraction of managed-token TVL; zero disables refill."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "refillShareBps",
+            "docs": [
+              "Share of a buy's net input routed to this vault as its destination, capped",
+              "by the remaining refill deficit; the rest goes to proceeds. Zero disables",
+              "buy refills, 10,000 fills the whole deficit first."
             ],
             "type": "u16"
           },

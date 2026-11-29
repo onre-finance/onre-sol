@@ -298,6 +298,8 @@ pub enum OnreError {
     LegacyMarketStatsRequired,
     #[msg("Multisig minting is enabled: the configured mint multisig is required")]
     MintMultisigRequired,
+    /// No longer raised: direct minting ignores a supplied multisig. Kept so later
+    /// error codes do not shift.
     #[msg("Direct minting is enabled: no mint multisig account may be supplied")]
     UnexpectedMintMultisig,
     #[msg("Mint multisig must be the configured initialized 1-of-N multisig containing the program mint authority")]
@@ -326,6 +328,22 @@ pub enum OnreError {
     DuplicateExcludedTokenAccount,
     #[msg("ONyc supply exclusions must be set before modular use")]
     SupplyExclusionsRequired,
+    #[msg("ONyc after the one-way BUFFER switch requires the per-mint BUFFER accounts")]
+    PerMintBufferAccountsRequired,
+    #[msg("ONyc multisig minting requires the one-way BUFFER switch first")]
+    MintMultisigBeforeBufferSwitch,
+    #[msg("Market stats account does not belong to this managed token")]
+    MarketStatsNotForToken,
+    #[msg("Pricer vector APR exceeds the maximum (100%)")]
+    PricerAprTooHigh,
+    #[msg(
+        "The BUFFER reserve is excluded from circulating supply; burning it would not raise NAV"
+    )]
+    BufferReserveExcludedFromSupply,
+    #[msg("ONyc cannot be unregistered")]
+    CannotUnregisterOnyc,
+    #[msg("Managed token must be disabled, with no per-mint BUFFER and no market stats selected")]
+    ManagedTokenStillInUse,
     #[msg("Allowlisted offers require the user's offer permission account")]
     PermissionRequired,
 }

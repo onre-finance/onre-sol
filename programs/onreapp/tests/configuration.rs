@@ -201,6 +201,11 @@ fn create_vault(boss: Pubkey, kind: model::VaultKind, id: u64, target: u16) -> I
             instance_id: id,
             withdrawal_destination: boss,
             refill_target_bps: target,
+            refill_share_bps: if kind == model::VaultKind::Liquidity {
+                10_000
+            } else {
+                0
+            },
         },
     )
 }
