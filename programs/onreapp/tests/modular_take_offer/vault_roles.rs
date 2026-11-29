@@ -14,6 +14,7 @@ fn liquidity_vault(f: &mut Fixture, id: u64, target: u16) -> Pubkey {
             instance_id: id,
             withdrawal_destination: f.boss.pubkey(),
             refill_target_bps: target,
+            refill_share_bps: 10_000,
         },
     );
     send_tx(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
@@ -126,6 +127,51 @@ fn nav_buys_independently_select_inventory_and_destination_refill() {
             }
         }
     }
+}
+
+/// A buy routes `refill_share_bps` of its net input to the destination Liquidity
+/// vault, capped by the vault's remaining deficit to its target; proceeds get the rest.
+#[test]
+fn buy_destination_takes_its_share_capped_by_the_refill_target() {
+    // Destination deposit for a 2 USDC buy (1.98 net) with a 10% TVL target.
+    let deposit = |share: u16, seeded: u64| {
+        let mut f = Fixture::new(false, false);
+        modular_prop_amm::init_buffer(&mut f);
+        let destination = liquidity_vault(&mut f, 2, 1000);
+        edit::<VaultConfig>(&mut f.svm, destination, |v| v.refill_share_bps = share);
+        if seeded > 0 {
+            f.seed_tokens(f.asset, destination, seeded);
+        }
+        f.seed_tokens(f.mint, f.boss.pubkey(), 10_000_000_000);
+        f.create_route_with_vaults(
+            OfferDirection::AssetToManaged,
+            OfferMode::Permissioned,
+            QuoterKind::Nav,
+            None,
+            Some(destination),
+        );
+        let event = executed_event(&execute(&mut f, 2_000_000, 990_000_000).unwrap());
+        assert_eq!(event.proceeds_amount, 1_980_000 - event.destination_amount);
+        let expected = seeded + event.destination_amount;
+        let token = derive_ata(&destination, &f.asset, &f.asset_program);
+        if expected == 0 {
+            // Nothing deposited: the destination ATA is not created.
+            assert!(f.svm.get_account(&token).is_none());
+        } else {
+            assert_eq!(f.balance(f.asset, destination, f.asset_program), expected);
+        }
+        event.destination_amount
+    };
+
+    // An empty vault, far below target, takes exactly 30% of the net input.
+    assert_eq!(deposit(3_000, 0), 594_000);
+    // Near the target the deficit caps the share. A 100% share reveals the deficit.
+    let deficit = deposit(10_000, 1_900_000);
+    assert!(deficit > 0 && deficit < 594_000);
+    assert_eq!(deposit(3_000, 1_900_000), deficit);
+    // A full vault and a zero share both send everything to proceeds.
+    assert_eq!(deposit(3_000, 1_900_000 + deficit), 0);
+    assert_eq!(deposit(0, 0), 0);
 }
 
 #[test]

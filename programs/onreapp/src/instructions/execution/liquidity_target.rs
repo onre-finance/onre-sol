@@ -57,6 +57,15 @@ pub(super) fn target(a: &Execution, bps: u16, now: u64) -> Result<u128> {
     )
 }
 
+/// A buy's deposit into its destination Liquidity vault: `share_bps` of the net
+/// input (rounded down), capped by what the vault still lacks to reach `target`.
+/// The remainder of the net input goes to proceeds.
+pub(super) fn refill_amount(target: u128, balance: u64, net_input: u64, share_bps: u16) -> u64 {
+    let share =
+        net_input as u128 * share_bps.min(MAX_BASIS_POINTS) as u128 / MAX_BASIS_POINTS as u128;
+    target.saturating_sub(balance as u128).min(share) as u64
+}
+
 fn asset_target(
     supply: u64,
     nav: u64,
@@ -95,5 +104,19 @@ mod tests {
             200_000_000
         );
         assert_eq!(asset_target(1999, 1_000_000_000, 5000, 3, 0).unwrap(), 0);
+    }
+
+    #[test]
+    fn refill_takes_the_share_capped_by_the_deficit() {
+        // 30% of 10,000 while the vault lacks more than that.
+        assert_eq!(refill_amount(50_000, 0, 10_000, 3000), 3000);
+        // The deficit caps the share.
+        assert_eq!(refill_amount(50_000, 48_000, 10_000, 3000), 2000);
+        // A full vault takes nothing; 100% fills the whole deficit first.
+        assert_eq!(refill_amount(50_000, 50_000, 10_000, 3000), 0);
+        assert_eq!(refill_amount(50_000, 45_000, 10_000, 10_000), 5000);
+        assert_eq!(refill_amount(50_000, 0, 10_000, 10_000), 10_000);
+        // Rounds down in favour of proceeds.
+        assert_eq!(refill_amount(50_000, 0, 9, 3333), 2);
     }
 }

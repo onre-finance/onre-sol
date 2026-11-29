@@ -178,6 +178,16 @@ fn boss_updates_fee_config_for_subsequent_trades() {
 }
 
 fn update_vault_ix(f: &Fixture, vault: Pubkey, destination: Pubkey, bps: u16) -> Instruction {
+    update_vault_share_ix(f, vault, destination, bps, 0)
+}
+
+fn update_vault_share_ix(
+    f: &Fixture,
+    vault: Pubkey,
+    destination: Pubkey,
+    bps: u16,
+    share: u16,
+) -> Instruction {
     ix(
         accounts::UpdateVaultConfig {
             vault,
@@ -187,6 +197,7 @@ fn update_vault_ix(f: &Fixture, vault: Pubkey, destination: Pubkey, bps: u16) ->
         instruction::UpdateVaultConfig {
             withdrawal_destination: destination,
             refill_target_bps: bps,
+            refill_share_bps: share,
         },
     )
 }
@@ -208,6 +219,7 @@ fn boss_updates_vault_destinations_and_liquidity_targets() {
             instance_id: 0,
             withdrawal_destination: f.boss.pubkey(),
             refill_target_bps: 0,
+            refill_share_bps: 0,
         },
     );
     boss_send(&mut f, instruction).unwrap();
@@ -224,6 +236,10 @@ fn boss_updates_vault_destinations_and_liquidity_targets() {
     expect_error(boss_send(&mut f, instruction), OnreError::InvalidAmount);
     let instruction = update_vault_ix(&f, liquidity, destination, 10_001);
     expect_error(boss_send(&mut f, instruction), OnreError::InvalidAmount);
+    let instruction = update_vault_share_ix(&f, proceeds, destination, 0, 1);
+    expect_error(boss_send(&mut f, instruction), OnreError::InvalidAmount);
+    let instruction = update_vault_share_ix(&f, liquidity, destination, 2_500, 10_001);
+    expect_error(boss_send(&mut f, instruction), OnreError::InvalidAmount);
     let instruction = update_vault_ix(&f, proceeds, f.boss.pubkey(), 0);
     expect_error(boss_send(&mut f, instruction), OnreError::NoChange);
 
@@ -231,15 +247,22 @@ fn boss_updates_vault_destinations_and_liquidity_targets() {
     boss_send(&mut f, instruction).unwrap();
     let instruction = update_vault_ix(&f, liquidity, destination, 2_500);
     boss_send(&mut f, instruction).unwrap();
+    // The refill share alone is a change.
+    let instruction = update_vault_share_ix(&f, liquidity, destination, 2_500, 3_000);
+    boss_send(&mut f, instruction).unwrap();
     // BUFFER vaults, pinned to the boss at initialization, can be repointed too.
     let reserve = pda(&[b"buffer_reserve", f.mint.as_ref()]);
     let instruction = update_vault_ix(&f, reserve, destination, 0);
     boss_send(&mut f, instruction).unwrap();
-    for (key, bps) in [(proceeds, 0), (liquidity, 2_500), (reserve, 0)] {
+    for (key, bps, share) in [(proceeds, 0, 0), (liquidity, 2_500, 3_000), (reserve, 0, 0)] {
         let config: VaultConfig = read(&f.svm, key);
         assert_eq!(
-            (config.withdrawal_destination, config.refill_target_bps),
-            (destination, bps)
+            (
+                config.withdrawal_destination,
+                config.refill_target_bps,
+                config.refill_share_bps
+            ),
+            (destination, bps, share)
         );
     }
 }

@@ -143,12 +143,17 @@ pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
 
     let pressure_linked = {
         let e = a.execution()?;
-        if route.direction == OfferDirection::AssetToManaged && route.destination_target_bps > 0 {
+        if route.direction == OfferDirection::AssetToManaged
+            && route.destination_target_bps > 0
+            && route.destination_share_bps > 0
+        {
             let target = liquidity_target::target(&e, route.destination_target_bps, time)?;
-            quote.liquidity_refill_amount = target
-                .saturating_sub(route.destination_balance as u128)
-                .min(quote.net_input_amount as u128)
-                as u64;
+            quote.liquidity_refill_amount = liquidity_target::refill_amount(
+                target,
+                route.destination_balance,
+                quote.net_input_amount,
+                route.destination_share_bps,
+            );
         }
         e.config.offer_config.pressure_state().is_some()
     };

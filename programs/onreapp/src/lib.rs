@@ -205,6 +205,7 @@ pub mod onreapp {
         instance_id: u64,
         withdrawal_destination: Pubkey,
         refill_target_bps: u16,
+        refill_share_bps: u16,
     ) -> Result<()> {
         configuration::create_vault_config(
             ctx,
@@ -212,6 +213,7 @@ pub mod onreapp {
             instance_id,
             withdrawal_destination,
             refill_target_bps,
+            refill_share_bps,
         )
     }
 
@@ -384,13 +386,20 @@ pub mod onreapp {
         configuration::update_fee_config(ctx, basis_points, minimum_fee_amount)
     }
 
-    /// Updates a VaultConfig's withdrawal destination and refill target; boss only.
+    /// Updates a VaultConfig's withdrawal destination, refill target and refill share;
+    /// boss only.
     pub fn update_vault_config(
         ctx: Context<UpdateVaultConfig>,
         withdrawal_destination: Pubkey,
         refill_target_bps: u16,
+        refill_share_bps: u16,
     ) -> Result<()> {
-        configuration::update_vault_config(ctx, withdrawal_destination, refill_target_bps)
+        configuration::update_vault_config(
+            ctx,
+            withdrawal_destination,
+            refill_target_bps,
+            refill_share_bps,
+        )
     }
 
     /// Replaces a modular Prop AMM state's configuration, keeping its pair and

@@ -123,6 +123,7 @@ pub fn initialize_managed_token_buffer(ctx: Context<InitializeManagedTokenBuffer
             instance_id,
             withdrawal_destination: destination,
             refill_target_bps: 0,
+            refill_share_bps: 0,
             bump,
         });
         emit!(VaultConfigCreatedEvent {

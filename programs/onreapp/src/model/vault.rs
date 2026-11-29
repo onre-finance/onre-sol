@@ -25,6 +25,10 @@ pub struct VaultConfig {
     pub withdrawal_destination: Pubkey,
     /// Liquidity target as a fraction of managed-token TVL; zero disables refill.
     pub refill_target_bps: u16,
+    /// Share of a buy's net input routed to this vault as its destination, capped
+    /// by the remaining refill deficit; the rest goes to proceeds. Zero disables
+    /// buy refills, 10,000 fills the whole deficit first.
+    pub refill_share_bps: u16,
     pub bump: u8,
 }
 
