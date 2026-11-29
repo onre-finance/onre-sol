@@ -9,7 +9,8 @@ pub enum OfferAccess {
     /// No approval. Instant execution settles through the permissionless intermediary.
     Permissionless,
     /// Requires the trading user's boss-created `WhitelistEntry` for this offer;
-    /// approvals do not open the offer. Instant execution only.
+    /// approvals do not open the offer. Instant execution only: creating a
+    /// whitelisted Worker offer fails.
     Whitelisted,
 }
 

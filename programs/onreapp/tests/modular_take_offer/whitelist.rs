@@ -1,3 +1,4 @@
+use super::mint_multisig::expect_error;
 use super::*;
 use onreapp::instructions::configuration::{WhitelistEntryAddedEvent, WhitelistEntryRemovedEvent};
 
@@ -343,4 +344,46 @@ fn trade_through_router(direction: OfferDirection) {
     // The router's entry does not open the offer to anyone calling directly.
     let instruction = take(&f, Some(entry(offer, router)));
     assert_denied(f.send_without_approval(instruction));
+}
+
+#[test]
+fn a_whitelisted_offer_cannot_use_worker_execution() {
+    let mut f = Fixture::new(false, false);
+    let config: OfferConfig = read(&f.svm, f.offer);
+    let create = |f: &Fixture, instance_id: u64, execution: OfferExecution| {
+        ix(
+            accounts::CreateOfferConfig {
+                token_in_mint: f.asset,
+                token_out_mint: f.mint,
+                managed_token: managed(f.mint),
+                asset_managed_registration: managed(f.asset),
+                pricer: config.pricer,
+                quoter: config.quoter,
+                prop_amm_state: None,
+                fee_config: config.fee_config,
+                proceeds_vault: config.proceeds_vault,
+                source_vault: config.source_vault(),
+                destination_vault: config.destination_vault(),
+                haircut_vault: config.haircut_vault(),
+                offer_config: offer_pda(f.asset, f.mint, instance_id),
+                state: find_state_pda().0,
+                boss: f.boss.pubkey(),
+                system_program: SYSTEM_PROGRAM_ID,
+            },
+            instruction::CreateOfferConfig {
+                instance_id,
+                access: OfferAccess::Whitelisted,
+                execution,
+            },
+        )
+    };
+    let boss = f.boss.insecure_clone();
+    let instruction = create(&f, 9, OfferExecution::Worker);
+    expect_error(
+        send_tx(&mut f.svm, &[instruction], &[&boss]),
+        OnreError::UnsupportedOfferExecution,
+    );
+    assert!(f.svm.get_account(&offer_pda(f.asset, f.mint, 9)).is_none());
+    let instruction = create(&f, 9, OfferExecution::Instant);
+    send_tx(&mut f.svm, &[instruction], &[&boss]).unwrap();
 }

@@ -138,8 +138,8 @@ pub fn create_fulfillment_request(
         &a.state,
         &a.instructions_sysvar,
         approval_message.as_ref(),
-        // shortcut: Whitelisted Worker offers fail closed here; add the optional
-        // whitelist entry as on `take_offer` when one is needed.
+        // Whitelisted Worker offers cannot be created, so no request carries a
+        // whitelist entry; a whitelisted offer would be rejected here regardless.
         false,
     )?;
     transfer_tokens(

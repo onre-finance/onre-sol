@@ -114,6 +114,12 @@ pub fn create_offer_config(
     access: OfferAccess,
     execution: OfferExecution,
 ) -> Result<()> {
+    // Worker requests carry no whitelist entry, so a whitelisted Worker offer
+    // could never be used. Access and execution are immutable after creation.
+    require!(
+        !(access == OfferAccess::Whitelisted && execution == OfferExecution::Worker),
+        OnreError::UnsupportedOfferExecution
+    );
     let a = &ctx.accounts;
     let (direction, asset_mint) = if a.token_in_mint.key() == a.managed_token.managed_mint {
         (OfferDirection::ManagedToAsset, a.token_out_mint.key())
