@@ -1,4 +1,5 @@
 use super::*;
+use onreapp::instructions::configuration::{WhitelistEntryAddedEvent, WhitelistEntryRemovedEvent};
 
 fn entry(offer: Pubkey, user: Pubkey) -> Pubkey {
     pda(&[b"whitelist", offer.as_ref(), user.as_ref()])
@@ -134,7 +135,16 @@ fn whitelisted_offer_requires_the_users_whitelist_entry_and_charges_only_the_bas
     }
 
     // Whitelisted: executes with no approval and no web2 call, at NAV less the base fee.
-    add(&mut f, offer, user, &boss).unwrap();
+    let added: WhitelistEntryAddedEvent = emitted(&add(&mut f, offer, user, &boss).unwrap());
+    assert_eq!(
+        (
+            added.boss,
+            added.offer_config,
+            added.user,
+            added.whitelist_entry
+        ),
+        (boss.pubkey(), offer, user, own)
+    );
     let instruction = take(&f, Some(own));
     let result = f.send_without_approval(instruction).unwrap();
     let event = executed_event(&result);
@@ -152,7 +162,18 @@ fn whitelisted_offer_requires_the_users_whitelist_entry_and_charges_only_the_bas
         },
         instruction::RemoveFromWhitelist {},
     );
-    send_tx(&mut f.svm, &[instruction], &[&boss]).unwrap();
+    let removed: WhitelistEntryRemovedEvent =
+        emitted(&send_tx(&mut f.svm, &[instruction], &[&boss]).unwrap());
+    assert_eq!(
+        (
+            removed.boss,
+            removed.offer_config,
+            removed.user,
+            removed.whitelist_entry
+        ),
+        (boss.pubkey(), offer, user, own)
+    );
+    assert!(f.svm.get_account(&own).is_none());
     let instruction = take(&f, Some(own));
     assert_denied(f.send_without_approval(instruction));
 

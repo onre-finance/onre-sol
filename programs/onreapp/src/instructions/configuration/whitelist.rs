@@ -8,6 +8,26 @@ use crate::{
 };
 use anchor_lang::prelude::*;
 
+/// `user` can now take `offer_config`.
+#[event]
+pub struct WhitelistEntryAddedEvent {
+    pub boss: Pubkey,
+    pub offer_config: Pubkey,
+    pub user: Pubkey,
+    pub whitelist_entry: Pubkey,
+    pub timestamp: i64,
+}
+
+/// `user` can no longer take `offer_config`; the entry's rent went back to the boss.
+#[event]
+pub struct WhitelistEntryRemovedEvent {
+    pub boss: Pubkey,
+    pub offer_config: Pubkey,
+    pub user: Pubkey,
+    pub whitelist_entry: Pubkey,
+    pub timestamp: i64,
+}
+
 #[derive(Accounts)]
 #[instruction(user: Pubkey)]
 pub struct AddToWhitelist<'info> {
@@ -32,10 +52,18 @@ pub struct AddToWhitelist<'info> {
 }
 
 pub fn add_to_whitelist(ctx: Context<AddToWhitelist>, user: Pubkey) -> Result<()> {
-    ctx.accounts.whitelist_entry.set_inner(WhitelistEntry {
-        offer_config: ctx.accounts.offer_config.key(),
+    let a = ctx.accounts;
+    a.whitelist_entry.set_inner(WhitelistEntry {
+        offer_config: a.offer_config.key(),
         user,
         bump: ctx.bumps.whitelist_entry,
+    });
+    emit!(WhitelistEntryAddedEvent {
+        boss: a.boss.key(),
+        offer_config: a.offer_config.key(),
+        user,
+        whitelist_entry: a.whitelist_entry.key(),
+        timestamp: Clock::get()?.unix_timestamp,
     });
     Ok(())
 }
@@ -52,6 +80,14 @@ pub struct RemoveFromWhitelist<'info> {
     pub boss: Signer<'info>,
 }
 
-pub fn remove_from_whitelist(_ctx: Context<RemoveFromWhitelist>) -> Result<()> {
+pub fn remove_from_whitelist(ctx: Context<RemoveFromWhitelist>) -> Result<()> {
+    let a = ctx.accounts;
+    emit!(WhitelistEntryRemovedEvent {
+        boss: a.boss.key(),
+        offer_config: a.whitelist_entry.offer_config,
+        user: a.whitelist_entry.user,
+        whitelist_entry: a.whitelist_entry.key(),
+        timestamp: Clock::get()?.unix_timestamp,
+    });
     Ok(())
 }
