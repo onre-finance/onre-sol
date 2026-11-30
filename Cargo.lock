@@ -2067,8 +2067,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "onre-pricing"
-version = "0.1.0"
-source = "git+https://github.com/onre-finance/jup-onyc-integration?rev=578ebc629c23ada9c8ab0c2b299f66967232ed03#578ebc629c23ada9c8ab0c2b299f66967232ed03"
+version = "0.2.0"
+source = "git+https://github.com/onre-finance/jup-onyc-integration?rev=c0c23c35579cff2965ebdee6fc7ab911f45b84b9#c0c23c35579cff2965ebdee6fc7ab911f45b84b9"
 
 [[package]]
 name = "onreapp"

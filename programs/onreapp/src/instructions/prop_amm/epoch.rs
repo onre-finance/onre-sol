@@ -1,5 +1,8 @@
 //! Fixed-boundary volume epochs shared by the legacy and modular Prop AMM trackers.
 //!
+//! The decayed volume itself is computed by `onre-pricing` with the same boundaries;
+//! this module classifies the clock and rolls stored state.
+//!
 //! Epochs of duration `D` stay aligned to the stored `epoch_start`. Within an epoch,
 //! current net volume counts at full weight. At the scheduled end of the epoch its net
 //! becomes previous-epoch pressure and decays linearly to zero over the next `D`, even
@@ -53,33 +56,6 @@ impl Epoch {
         matches!(self, Self::Current { .. })
     }
 
-    /// Effective directional volume: decayed previous net, plus the current net while
-    /// the stored epoch is still current, plus the pending trade at full weight.
-    pub(crate) fn effective_volume(
-        self,
-        duration: u64,
-        previous_net: u128,
-        current_net: u128,
-        pending: u128,
-    ) -> Result<u128> {
-        let duration = duration as u128;
-        let (previous, current, offset) = match self {
-            Self::Unstarted | Self::Expired { .. } => (0, 0, 0),
-            Self::Previous { elapsed } => (current_net, 0, elapsed as u128 - duration),
-            Self::Current { elapsed } => (previous_net, current_net, elapsed as u128),
-        };
-        // Split the product to retain the full u128 accumulator range during decay.
-        let remaining = duration - offset;
-        let decayed = (previous / duration)
-            .checked_mul(remaining)
-            .and_then(|v| v.checked_add((previous % duration) * remaining / duration))
-            .ok_or(OnreError::MathOverflow)?;
-        decayed
-            .checked_add(current)
-            .and_then(|v| v.checked_add(pending))
-            .ok_or_else(|| OnreError::MathOverflow.into())
-    }
-
     /// Rollover a trade at `now` must apply first; `None` inside the current epoch.
     pub(crate) fn rollover(self, duration: u64, now: i64) -> Option<Rollover> {
         let aligned = |elapsed: u64| now - (elapsed % duration) as i64;
@@ -107,23 +83,29 @@ mod tests {
 
     const D: u64 = 100;
 
+    /// Effective volume from `onre-pricing`, which both trackers use: decayed previous
+    /// net, plus the current net while the stored epoch is current, plus the pending
+    /// trade. It must follow the same fixed boundaries as `Epoch`.
+    fn volume(start: u64, now: u64, previous_net: u128, current_net: u128, pending: u128) -> u128 {
+        onre_pricing::hard_wall::effective_volume(start, D, now, previous_net, current_net, pending)
+            .unwrap()
+    }
+
     #[test]
     fn previous_net_decays_from_the_scheduled_boundary() {
         // Net sells of 100 in [100, 200) contribute 100, 50, 1 and 0 at 200, 250, 299 and 300.
         for (now, expected) in [(200, 100), (250, 50), (299, 1), (300, 0)] {
-            let epoch = Epoch::at(100, D, now).unwrap();
-            assert_eq!(epoch.effective_volume(D, 0, 100, 0).unwrap(), expected);
+            assert_eq!(volume(100, now, 0, 100, 0), expected);
         }
         // A pending 20 at 299 counts at full weight on top of the decayed history.
-        let epoch = Epoch::at(100, D, 299).unwrap();
-        assert_eq!(epoch.effective_volume(D, 0, 100, 20).unwrap(), 21);
+        assert_eq!(volume(100, 299, 0, 100, 20), 21);
     }
 
     #[test]
     fn current_epoch_adds_decayed_previous_and_current_net() {
         let epoch = Epoch::at(100, D, 150).unwrap();
         assert!(epoch.is_current());
-        assert_eq!(epoch.effective_volume(D, 80, 30, 5).unwrap(), 40 + 30 + 5);
+        assert_eq!(volume(100, 150, 80, 30, 5), 40 + 30 + 5);
         assert_eq!(epoch.rollover(D, 150), None);
     }
 
@@ -140,7 +122,7 @@ mod tests {
         );
         let expired = Epoch::at(100, D, 1_234).unwrap();
         assert_eq!(expired, Epoch::Expired { elapsed: 1_134 });
-        assert_eq!(expired.effective_volume(D, 9, 9, 7).unwrap(), 7);
+        assert_eq!(volume(100, 1_234, 9, 9, 7), 7);
         assert_eq!(
             expired.rollover(D, 1_234),
             Some(Rollover {
@@ -155,7 +137,7 @@ mod tests {
         for (start, now) in [(0, 500), (600, 500)] {
             let epoch = Epoch::at(start, D, now).unwrap();
             assert_eq!(epoch, Epoch::Unstarted);
-            assert_eq!(epoch.effective_volume(D, 9, 9, 3).unwrap(), 3);
+            assert_eq!(volume(start as u64, now as u64, 9, 9, 3), 3);
             assert_eq!(
                 epoch.rollover(D, now),
                 Some(Rollover {
@@ -175,8 +157,7 @@ mod tests {
 
     #[test]
     fn decay_keeps_full_u128_range() {
-        let epoch = Epoch::at(100, D, 250).unwrap();
         let huge = u128::MAX / 2;
-        assert_eq!(epoch.effective_volume(D, 0, huge, 0).unwrap(), huge / 2);
+        assert_eq!(volume(100, 250, 0, huge, 0), huge / 2);
     }
 }

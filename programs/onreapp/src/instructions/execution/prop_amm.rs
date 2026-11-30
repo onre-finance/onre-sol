@@ -1,16 +1,14 @@
 //! Symmetric modular Prop AMM pricing/accounting. Volume epochs use the shared
 //! fixed-boundary rules in `prop_amm::epoch`, like the legacy tracker.
 use crate::{
-    instructions::prop_amm::{
-        cadence_wave_target_haircut_scaled, epoch::Epoch, pricing::redemption_haircut_scaled,
-        HARD_WALL_SCALE,
-    },
+    instructions::prop_amm::{epoch::Epoch, HARD_WALL_SCALE},
     model::{OfferDirection, PropAmmState},
+    utils::pricing::pricing_error,
     OnreError,
 };
 use anchor_lang::prelude::*;
+use onre_pricing::hard_wall;
 
-const WALL_SCALE: u128 = 10_000;
 const CADENCE_SCALE: u128 = 10_000;
 
 fn epoch(state: &PropAmmState, now: i64) -> Result<Epoch> {
@@ -39,12 +37,21 @@ fn effective_volume(
         OfferDirection::AssetToManaged => state.previous_net_buy_value_stable,
         OfferDirection::ManagedToAsset => state.previous_net_sell_value_stable,
     };
-    epoch(state, now)?.effective_volume(
+    // `Epoch::at` validates the duration and timestamps.
+    epoch(state, now)?;
+    hard_wall::effective_volume(
+        state.epoch_start as u64,
         state.config.epoch_duration_seconds,
+        now as u64,
         previous_net,
         net_volume(state, direction),
         raw as u128,
     )
+    .map_err(overflow)
+}
+
+fn overflow(error: onre_pricing::PricingError) -> Error {
+    pricing_error(error, OnreError::MathOverflow)
 }
 
 /// Apply the same asset-denominated curve to either direction's NAV output.
@@ -62,20 +69,16 @@ pub(super) fn quote(
         OnreError::InsufficientBalance
     );
     let volume = effective_volume(state, direction, asset_value, now)?;
-    let sensitivity = volume
-        .checked_mul(state.config.wall_sensitivity_scaled as u128)
-        .ok_or(OnreError::MathOverflow)?
-        / actual as u128;
-    let denominator = WALL_SCALE
-        .checked_add(sensitivity)
-        .ok_or(OnreError::MathOverflow)?;
-    let wall = ((actual as u128 * WALL_SCALE / denominator).max(1) as u64).min(hard_wall);
+    let wall = hard_wall::wall_position(actual, volume, state.config.wall_sensitivity_scaled)
+        .map_err(overflow)?
+        .min(hard_wall);
     let utilization = asset_value as u128 * HARD_WALL_SCALE / wall as u128;
-    let base = redemption_haircut_scaled(
+    let base = hard_wall::curve_haircut_scaled(
         utilization,
         state.config.curve_peg_haircut_bps,
         state.config.curve_exponent_scaled,
-    )?;
+    )
+    .map_err(overflow)?;
     let mut wave = 0;
     if epoch(state, now)?.is_current() {
         require!(state.config.cadence_threshold > 0, OnreError::InvalidAmount);
@@ -87,7 +90,7 @@ pub(super) fn quote(
             .min(CADENCE_SCALE);
         wave = state.config.cadence_wave_scaled as u128 * ramp / CADENCE_SCALE;
     }
-    let cadence = cadence_wave_target_haircut_scaled(utilization, wave)?;
+    let cadence = hard_wall::cadence_haircut_scaled(utilization, wave).map_err(overflow)?;
     let factor = HARD_WALL_SCALE.saturating_sub(base.max(cadence));
     let out = (raw_output as u128 * factor / HARD_WALL_SCALE) as u64;
     require!(out > 0, OnreError::InvalidAmount);

@@ -1,9 +1,9 @@
 use crate::{
-    constants::{MAX_BASIS_POINTS, PRICE_DECIMALS},
+    constants::MAX_BASIS_POINTS,
     model::{FeeConfig, OfferDirection, Pricer},
     utils::{
-        calculate_fees, calculate_token_out_amount, pricing::get_active_vector_and_current_price,
-        MAX_TOKEN_DECIMALS,
+        calculate_fees, calculate_token_out_amount,
+        pricing::{get_active_vector_and_current_price, pricing_error},
     },
     OnreError,
 };
@@ -53,23 +53,23 @@ pub fn quote_offer(
     })
 }
 
-/// Direct NAV multiplication, with the same rounding as legacy redemption pricing.
+/// Direct NAV multiplication in `onre-pricing`, rounded down as in legacy
+/// redemption pricing. The fee was already deducted, so none is applied here.
 fn managed_to_asset_amount(
     amount: u64,
     price: u64,
     input_decimals: u8,
     output_decimals: u8,
 ) -> Result<u64> {
-    require!(
-        input_decimals <= MAX_TOKEN_DECIMALS && output_decimals <= MAX_TOKEN_DECIMALS,
-        OnreError::DecimalsExceedMax
-    );
-    let numerator = (amount as u128)
-        .checked_mul(price as u128)
-        .and_then(|value| value.checked_mul(10_u128.pow(output_decimals as u32)))
-        .ok_or(OnreError::MathOverflow)?;
-    let denominator = 10_u128.pow((input_decimals + PRICE_DECIMALS) as u32);
-    let result = numerator / denominator;
+    let result = onre_pricing::sell::calculate_amount_out_raw(
+        amount,
+        price,
+        0,
+        0,
+        input_decimals,
+        output_decimals,
+    )
+    .map_err(|error| pricing_error(error, OnreError::MathOverflow))?;
     require!(result > 0, OnreError::InvalidAmount);
-    u64::try_from(result).map_err(|_| OnreError::MathOverflow.into())
+    Ok(result)
 }
