@@ -15,9 +15,9 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 1. Update every `mint_to` caller (Squads templates, scripts, backend) to pass the nine new trailing accounts, using the program ID as `None`. The current program should ignore extra accounts, so you can do this before the upgrade. Saved transactions with the old account list fail after it.
 2. Deploy the program upgrade. ONyc stays on the legacy BUFFER (`State::onyc_per_mint_buffer_active = false`), so legacy offers, the legacy BUFFER and `mint_to` behave exactly as before.
     - Build: `anchor build` produces an SBPF v3 binary (ELF flags `0x3`). Mainnet accepts v3, and SIMD-0500 will reject v0, v1 and v2 builds on upgrade. Deploy with Solana CLI 4.3.0 or newer.
-    - Extend first. The upgrade fails with `ProgramData account not large enough` until the program is extended by the build size minus the deployed data length (`solana program show`): `solana program extend <program> <bytes>`. The number changes with every build, so compute it from the binary you deploy. For the 2,217,432-byte build of `programV6` at e3d25bd against the 1,914,560 bytes deployed today, it is 302,872 bytes.
-    - SOL: the payer needs the buffer rent (about 11.3 SOL for that build, returned by the upgrade) plus the extend rent (about 1.54 SOL, permanent).
-    - Order: `write-buffer`, hand the buffer to the upgrade authority, `extend`, `upgrade`.
+    - Extend first. The upgrade fails (`account data too small for instruction`) until the program is extended by the build size minus the deployed data length (`solana program show`): `solana program extend <program> <bytes>`. The number changes with every build, so compute it from the binary you deploy. For a 2,227,704-byte build against the 1,914,560 bytes deployed today, it is 313,144 bytes.
+    - SOL: the payer needs the buffer rent (about 11.3 SOL for that build, returned by the upgrade) plus the extend rent (about 1.6 SOL, permanent).
+    - Order: `write-buffer`, hand the buffer to the upgrade authority, `extend`, `upgrade`. Rehearse it first on a fork with the real CLI: `scripts/mainnet-fork/rehearse-upgrade.sh` does these steps against a local surfpool fork and prints the extend size and the SOL needed for the binary it is given.
 
 ## B. Register ONyc as a managed token (nobody notices)
 
