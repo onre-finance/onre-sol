@@ -81,18 +81,26 @@ The model is split into `pricer`, `quoter`, `prop_amm`, `fee`, `vault`, `offer`,
 re-exports the types, preserving existing `model::Pricer`-style imports alongside
 the domain paths such as `model::pricer::Pricer`.
 
-| Account | Body bytes | Allocated bytes with discriminator |
-| --- | ---: | ---: |
-| ManagedTokenConfig | 115 | 123 |
-| Pricer | 443 | 451 |
-| Quoter | 11 | 19 |
-| PropAmmState | 203 | 211 |
-| FeeConfig | 53 | 61 |
-| VaultConfig | 44 | 52 |
-| ManagedTokenBufferState | 166 | 174 |
-| OfferConfig | 335 | 343 |
-| FulfillmentRequest | 89 | 97 |
-| ManagedTokenSupplyExclusions | 698 | 706 |
+| Account | Field bytes | Reserved bytes | Allocated bytes with discriminator |
+| --- | ---: | ---: | ---: |
+| ManagedTokenConfig | 115 | 128 | 251 |
+| Pricer | 443 | 64 | 515 |
+| Quoter | 11 | 64 | 83 |
+| PropAmmState | 203 | 128 | 339 |
+| FeeConfig | 53 | 64 | 125 |
+| VaultConfig | 46 | 64 | 118 |
+| ManagedTokenBufferState | 166 | 128 | 302 |
+| OfferConfig | 335 | 128 | 471 |
+| FulfillmentRequest | 89 | 32 | 129 |
+| ManagedTokenSupplyExclusions | 698 | 64 | 770 |
+| WhitelistEntry | 65 | 32 | 105 |
+
+Every modular account ends with a zeroed `reserved` array. A later version adds a
+field by taking bytes from the front of that array, so accounts created earlier keep
+their size and read the new field as zero; no reallocation is needed. The larger
+reserves are on the accounts most likely to gain fields (token, offer, Prop AMM and
+BUFFER state); the two per-user accounts, whose rent a user or the boss pays per
+entry, have the smallest.
 
 | EVM object | Solana model | Contents |
 | --- | --- | --- |
@@ -382,8 +390,7 @@ Legacy account layouts, discriminators, PDA seeds, instruction data, account
 ordering, program IDs, vault authorities, and token accounts remain unchanged.
 No modular configuration accounts have been created yet; the layouts above define
 their initial representation. There is no modular-account migration requirement.
-New modular clients use the generated IDL/types. OfferConfig has a 335-byte body,
-PropAmmState a 203-byte body, and Pricer a 443-byte body (451 with discriminator).
+New modular clients use the generated IDL/types; account sizes are in the table above.
 
 The existing `take_offer_v2`, `take_offer_permissionless_v2`, `open_swap_buy`, and
 `open_swap_sell` paths retain their instruction data and account lists. Their

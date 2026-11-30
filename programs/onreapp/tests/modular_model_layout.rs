@@ -17,17 +17,18 @@ fn check_layout<T: AccountDeserialize + AccountSerialize + Discriminator + Space
 
 #[test]
 fn model_account_wire_sizes_are_fixed() {
-    check_layout::<model::ManagedTokenConfig>(115);
-    check_layout::<model::Pricer>(443);
-    check_layout::<model::Quoter>(11);
-    check_layout::<model::PropAmmState>(203);
-    check_layout::<model::FeeConfig>(53);
-    check_layout::<model::VaultConfig>(46);
-    check_layout::<model::ManagedTokenBufferState>(166);
-    check_layout::<model::OfferConfig>(335);
-    check_layout::<model::FulfillmentRequest>(89);
-    check_layout::<model::ManagedTokenSupplyExclusions>(698);
-    check_layout::<model::WhitelistEntry>(65);
+    // Body sizes include the reserved tail of each account (second number).
+    check_layout::<model::ManagedTokenConfig>(115 + 128);
+    check_layout::<model::Pricer>(443 + 64);
+    check_layout::<model::Quoter>(11 + 64);
+    check_layout::<model::PropAmmState>(203 + 128);
+    check_layout::<model::FeeConfig>(53 + 64);
+    check_layout::<model::VaultConfig>(46 + 64);
+    check_layout::<model::ManagedTokenBufferState>(166 + 128);
+    check_layout::<model::OfferConfig>(335 + 128);
+    check_layout::<model::FulfillmentRequest>(89 + 32);
+    check_layout::<model::ManagedTokenSupplyExclusions>(698 + 64);
+    check_layout::<model::WhitelistEntry>(65 + 32);
 }
 
 #[test]

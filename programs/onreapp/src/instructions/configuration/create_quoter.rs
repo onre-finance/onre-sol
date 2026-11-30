@@ -51,6 +51,7 @@ pub fn create_quoter(ctx: Context<CreateQuoter>, kind: QuoterKind, instance_id: 
         instance_id,
         enabled: true,
         bump: ctx.bumps.quoter,
+        reserved: [0; 64],
     });
     emit!(QuoterCreatedEvent {
         boss: ctx.accounts.boss.key(),

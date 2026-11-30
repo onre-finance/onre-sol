@@ -17,6 +17,9 @@ pub struct ManagedTokenBufferState {
     pub performance_fee_basis_points: u16,
     pub performance_fee_high_watermark_enabled: bool,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 128],
 }
 
 /// BUFFER policy shared by legacy ONyc and native per-mint modular operations.

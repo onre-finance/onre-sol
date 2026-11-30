@@ -28,4 +28,7 @@ pub struct PropAmmState {
     pub current_sell_trade_count: u32,
     pub current_buy_trade_count: u32,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 128],
 }

@@ -17,4 +17,7 @@ pub struct FeeConfig {
     pub minimum_fee_amount: u64,
     pub enabled: bool,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 64],
 }

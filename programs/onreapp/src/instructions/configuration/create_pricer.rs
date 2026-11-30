@@ -63,6 +63,7 @@ pub fn create_pricer(
         vectors: [PricingVector::default(); MAX_VECTORS],
         enabled: true,
         bump: ctx.bumps.pricer,
+        reserved: [0; 64],
     });
     emit!(PricerCreatedEvent {
         boss: ctx.accounts.boss.key(),

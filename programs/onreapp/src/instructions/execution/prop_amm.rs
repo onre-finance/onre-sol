@@ -180,6 +180,7 @@ mod tests {
             epoch_start: 100,
             current_sell_trade_count: 2,
             bump: 0,
+            reserved: [0; 128],
         }
     }
 

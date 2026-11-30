@@ -180,6 +180,7 @@ pub fn create_offer_config(
         token_out_decimals: a.token_out_mint.decimals,
         enabled: true,
         bump: ctx.bumps.offer_config,
+        reserved: [0; 128],
     };
     ctx.accounts.offer_config.set_inner(offer);
     emit!(OfferConfigCreatedEvent {

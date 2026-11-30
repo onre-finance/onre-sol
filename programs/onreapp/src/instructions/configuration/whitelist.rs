@@ -61,6 +61,7 @@ pub fn add_to_whitelist(ctx: Context<AddToWhitelist>, user: Pubkey) -> Result<()
         offer_config: a.offer_config.key(),
         user,
         bump: ctx.bumps.whitelist_entry,
+        reserved: [0; 32],
     });
     emit!(WhitelistEntryAddedEvent {
         boss: a.boss.key(),

@@ -66,6 +66,7 @@ pub fn create_vault_config(
         refill_target_bps,
         refill_share_bps,
         bump: ctx.bumps.vault,
+        reserved: [0; 64],
     });
     emit!(VaultConfigCreatedEvent {
         boss: ctx.accounts.boss.key(),

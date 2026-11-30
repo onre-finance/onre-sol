@@ -22,6 +22,9 @@ pub struct ManagedTokenConfig {
     /// mint-authority PDA as one signer. Default means the PDA mints directly. Legacy
     /// instructions always mint directly. See `utils::program_minter`.
     pub mint_multisig: Pubkey,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 128],
 }
 
 /// Optional references, `None` when stored as `Pubkey::default()`.

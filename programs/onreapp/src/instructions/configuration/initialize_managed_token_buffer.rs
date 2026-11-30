@@ -125,6 +125,7 @@ pub fn initialize_managed_token_buffer(ctx: Context<InitializeManagedTokenBuffer
             refill_target_bps: 0,
             refill_share_bps: 0,
             bump,
+            reserved: [0; 64],
         });
         emit!(VaultConfigCreatedEvent {
             boss: destination,
@@ -148,6 +149,7 @@ pub fn initialize_managed_token_buffer(ctx: Context<InitializeManagedTokenBuffer
             performance_fee_basis_points: 0,
             performance_fee_high_watermark_enabled: true,
             bump: ctx.bumps.buffer_state,
+            reserved: [0; 128],
         });
     emit!(ManagedTokenBufferInitializedEvent {
         boss: ctx.accounts.boss.key(),
