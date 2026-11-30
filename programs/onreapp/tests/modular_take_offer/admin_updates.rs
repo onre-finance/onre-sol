@@ -198,6 +198,7 @@ fn update_vault_share_ix(
             withdrawal_destination: destination,
             refill_target_bps: bps,
             refill_share_bps: share,
+            hard_wall_target_bps: 0,
         },
     )
 }
@@ -220,6 +221,7 @@ fn boss_updates_vault_destinations_and_liquidity_targets() {
             withdrawal_destination: f.boss.pubkey(),
             refill_target_bps: 0,
             refill_share_bps: 0,
+            hard_wall_target_bps: 0,
         },
     );
     boss_send(&mut f, instruction).unwrap();

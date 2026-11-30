@@ -242,6 +242,7 @@ impl Fixture {
                     withdrawal_destination: key,
                     refill_target_bps: 0,
                     refill_share_bps: 0,
+                    hard_wall_target_bps: 0,
                 },
             ));
         }
@@ -351,6 +352,7 @@ impl Fixture {
                     withdrawal_destination: self.boss.pubkey(),
                     refill_target_bps: 0,
                     refill_share_bps: 10_000,
+                    hard_wall_target_bps: 0,
                 },
             );
             send_tx(&mut self.svm, &[instruction], &[&self.boss]).unwrap();
@@ -451,6 +453,7 @@ impl Fixture {
                     withdrawal_destination: self.boss.pubkey(),
                     refill_target_bps: 0,
                     refill_share_bps: 0,
+                    hard_wall_target_bps: 0,
                 },
             );
             send_tx(&mut self.svm, &[instruction], &[&self.boss]).unwrap();
@@ -1655,6 +1658,7 @@ fn offers_can_share_a_preexisting_modular_or_legacy_liquidity_vault() {
                         withdrawal_destination: f.boss.pubkey(),
                         refill_target_bps: 0,
                         refill_share_bps: 10_000,
+                        hard_wall_target_bps: 0,
                     },
                 );
                 send_tx(&mut f.svm, &[setup], &[&f.boss]).unwrap();

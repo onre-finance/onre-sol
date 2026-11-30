@@ -15,6 +15,7 @@ fn liquidity_vault(f: &mut Fixture, id: u64, target: u16) -> Pubkey {
             withdrawal_destination: f.boss.pubkey(),
             refill_target_bps: target,
             refill_share_bps: 10_000,
+            hard_wall_target_bps: 0,
         },
     );
     send_tx(&mut f.svm, &[instruction], &[&f.boss]).unwrap();

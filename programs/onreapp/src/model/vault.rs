@@ -30,12 +30,31 @@ pub struct VaultConfig {
     /// buy refills, 10,000 fills the whole deficit first.
     pub refill_share_bps: u16,
     pub bump: u8,
+    /// Prop AMM hard-wall target as a fraction of managed-token TVL, separate from
+    /// the refill target so a vault can be refilled to more than the curve prices
+    /// against. Zero means no separate target. See [`VaultConfig::curve_target_bps`].
+    pub hard_wall_target_bps: u16,
     /// Zeroed space for fields added by later versions, so existing accounts need
     /// no reallocation.
-    pub reserved: [u8; 64],
+    pub reserved: [u8; 62],
+}
+
+/// TVL fraction the Prop AMM curve treats as its hard wall: the lower of the refill
+/// target and the hard-wall target, ignoring one that is zero (not set). Zero when
+/// neither is set; the curve then prices against the vault's whole balance.
+pub fn curve_target_bps(refill_target_bps: u16, hard_wall_target_bps: u16) -> u16 {
+    match (refill_target_bps, hard_wall_target_bps) {
+        (0, target) | (target, 0) => target,
+        (refill, hard_wall) => refill.min(hard_wall),
+    }
 }
 
 impl VaultConfig {
+    /// See [`curve_target_bps`].
+    pub fn curve_target_bps(&self) -> u16 {
+        curve_target_bps(self.refill_target_bps, self.hard_wall_target_bps)
+    }
+
     /// Whether `key` is this vault's generic `["vault", kind, instance_id]` address,
     /// as opposed to a token-specific BUFFER vault, which can only hold its own mint.
     pub fn is_generic(&self, key: &Pubkey, program_id: &Pubkey) -> bool {
@@ -49,5 +68,24 @@ impl VaultConfig {
             program_id,
         )
         .is_ok_and(|address| address == *key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::curve_target_bps;
+
+    #[test]
+    fn curve_target_is_the_lower_set_target() {
+        // Refill to 10% of TVL, price the curve against 1%.
+        assert_eq!(curve_target_bps(1_000, 100), 100);
+        // A hard-wall target above the refill target cannot raise the wall.
+        assert_eq!(curve_target_bps(2_000, 3_000), 2_000);
+        assert_eq!(curve_target_bps(500, 500), 500);
+        // Zero means not set: the other one applies.
+        assert_eq!(curve_target_bps(1_000, 0), 1_000);
+        assert_eq!(curve_target_bps(0, 100), 100);
+        // Neither set: no TVL target, the curve uses the whole balance.
+        assert_eq!(curve_target_bps(0, 0), 0);
     }
 }

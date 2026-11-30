@@ -854,3 +854,123 @@ fn prop_amm_sell_burns_only_the_paid_share_and_retains_the_haircut() {
         assert_eq!(f.balance(f.mint, haircut, f.token_program), 0);
     }
 }
+
+/// Output of the same Prop AMM sell with the source vault's refill target and
+/// hard-wall target set to `refill` and `hard_wall` bps of TVL.
+fn sell_output_with_targets(refill: u16, hard_wall: u16) -> u64 {
+    let mut f = Fixture::new(false, false);
+    f.seed_tokens(f.mint, f.boss.pubkey(), 10_000_000_000);
+    init_buffer(&mut f);
+    let (_, sell, selected) = routes(&mut f, 0);
+    f.seed_tokens(f.asset, selected, 20_000_000);
+    // The user buys ONyc while no target is set, so every scenario starts equal.
+    let instruction = f.take(2_000_000, 1);
+    f.send_without_approval(instruction).unwrap();
+    edit::<VaultConfig>(&mut f.svm, selected, |v| {
+        v.refill_target_bps = refill;
+        v.hard_wall_target_bps = hard_wall;
+    });
+    f.offer = sell;
+    // 0.1 ONyc at NAV 2: about 0.2 USDC against a TVL of about 22 USDC.
+    let instruction = f.take(100_000_000, 1);
+    executed_event(&f.send_without_approval(instruction).unwrap()).amount_out
+}
+
+#[test]
+fn curve_prices_against_the_lower_of_the_refill_and_hard_wall_targets() {
+    let no_target = sell_output_with_targets(0, 0);
+    let refill_10 = sell_output_with_targets(1_000, 0);
+    let wall_1 = sell_output_with_targets(0, 100);
+    // A tighter wall means higher utilization and a larger haircut.
+    assert!(wall_1 < refill_10 && refill_10 <= no_target);
+
+    // Refill to 10% of TVL, but price the curve against 1%: the hard-wall target wins.
+    assert_eq!(sell_output_with_targets(1_000, 100), wall_1);
+    // A hard-wall target above the refill target cannot widen the wall.
+    assert_eq!(
+        sell_output_with_targets(2_000, 3_000),
+        sell_output_with_targets(2_000, 0)
+    );
+    // Without a hard-wall target the refill target applies, as before.
+    assert_eq!(sell_output_with_targets(1_000, 0), refill_10);
+}
+
+#[test]
+fn hard_wall_target_is_a_liquidity_vault_setting_within_bounds() {
+    let mut f = Fixture::new(false, false);
+    let boss = f.boss.insecure_clone();
+    let create = |kind: VaultKind, id: u64, hard_wall: u16| {
+        ix(
+            accounts::CreateVaultConfig {
+                vault: pda(&[b"vault", &[kind as u8], &id.to_le_bytes()]),
+                state: find_state_pda().0,
+                boss: boss.pubkey(),
+                system_program: SYSTEM_PROGRAM_ID,
+            },
+            instruction::CreateVaultConfig {
+                kind,
+                instance_id: id,
+                withdrawal_destination: boss.pubkey(),
+                refill_target_bps: 0,
+                refill_share_bps: 0,
+                hard_wall_target_bps: hard_wall,
+            },
+        )
+    };
+    for (kind, id, hard_wall) in [
+        (VaultKind::Liquidity, 7, 10_001), // above 100%
+        (VaultKind::Proceeds, 7, 100),     // only Liquidity vaults have targets
+        (VaultKind::Fee, 7, 100),
+        (VaultKind::Haircut, 7, 100),
+    ] {
+        let error = send_tx(&mut f.svm, &[create(kind, id, hard_wall)], &[&boss]).unwrap_err();
+        assert_eq!(
+            error.err,
+            TransactionError::InstructionError(
+                1,
+                InstructionError::Custom(6000 + OnreError::InvalidAmount as u32)
+            )
+        );
+    }
+    send_tx(
+        &mut f.svm,
+        &[create(VaultKind::Liquidity, 7, 100)],
+        &[&boss],
+    )
+    .unwrap();
+    let key = pda(&[
+        b"vault",
+        &[VaultKind::Liquidity as u8],
+        &7_u64.to_le_bytes(),
+    ]);
+    assert_eq!(read::<VaultConfig>(&f.svm, key).hard_wall_target_bps, 100);
+
+    // The update replaces it, and a change of only this setting is not "no change".
+    let update = |hard_wall: u16| {
+        ix(
+            accounts::UpdateVaultConfig {
+                vault: key,
+                state: find_state_pda().0,
+                boss: boss.pubkey(),
+            },
+            instruction::UpdateVaultConfig {
+                withdrawal_destination: boss.pubkey(),
+                refill_target_bps: 0,
+                refill_share_bps: 0,
+                hard_wall_target_bps: hard_wall,
+            },
+        )
+    };
+    advance_slot(&mut f.svm);
+    send_tx(&mut f.svm, &[update(250)], &[&boss]).unwrap();
+    assert_eq!(read::<VaultConfig>(&f.svm, key).hard_wall_target_bps, 250);
+    advance_slot(&mut f.svm);
+    let error = send_tx(&mut f.svm, &[update(250)], &[&boss]).unwrap_err();
+    assert_eq!(
+        error.err,
+        TransactionError::InstructionError(
+            1,
+            InstructionError::Custom(6000 + OnreError::NoChange as u32)
+        )
+    );
+}
