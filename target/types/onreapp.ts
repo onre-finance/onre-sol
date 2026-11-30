@@ -427,7 +427,10 @@ export type Onreapp = {
       ],
       "accounts": [
         {
-          "name": "offerConfig"
+          "name": "offerConfig",
+          "docs": [
+            "Only Whitelisted offers read entries; on any other offer one would do nothing."
+          ]
         },
         {
           "name": "whitelistEntry",
@@ -18965,6 +18968,11 @@ export type Onreapp = {
       "code": 6169,
       "name": "notWhitelisted",
       "msg": "Whitelisted offers require the user's whitelist entry"
+    },
+    {
+      "code": 6170,
+      "name": "offerNotWhitelisted",
+      "msg": "Only Whitelisted offers have a whitelist"
     }
   ],
   "types": [

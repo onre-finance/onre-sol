@@ -421,7 +421,10 @@
       ],
       "accounts": [
         {
-          "name": "offer_config"
+          "name": "offer_config",
+          "docs": [
+            "Only Whitelisted offers read entries; on any other offer one would do nothing."
+          ]
         },
         {
           "name": "whitelist_entry",
@@ -18959,6 +18962,11 @@
       "code": 6169,
       "name": "NotWhitelisted",
       "msg": "Whitelisted offers require the user's whitelist entry"
+    },
+    {
+      "code": 6170,
+      "name": "OfferNotWhitelisted",
+      "msg": "Only Whitelisted offers have a whitelist"
     }
   ],
   "types": [
