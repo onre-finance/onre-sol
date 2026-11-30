@@ -6,6 +6,10 @@
 //! test keys, and test users are funded. Everything else is the captured state.
 #![allow(dead_code)]
 
+pub mod legacy;
+pub mod modular;
+pub use legacy::*;
+
 use crate::common::*;
 use anchor_lang::{AccountDeserialize, AccountSerialize};
 use litesvm::{
@@ -17,9 +21,11 @@ use solana_sdk::{
     account::Account,
     clock::Clock,
     instruction::{AccountMeta, Instruction},
+    message::{v0, AddressLookupTableAccount, VersionedMessage},
     pubkey::Pubkey,
     signature::Keypair,
     signer::Signer,
+    transaction::VersionedTransaction,
 };
 use std::collections::BTreeMap;
 
@@ -54,6 +60,19 @@ impl Outcome {
     pub fn ok(&self) -> bool {
         self.error.is_none()
     }
+
+    /// The transaction failed with this program error.
+    pub fn is(&self, error: onreapp::OnreError) -> bool {
+        let code = format!("Custom({})", 6000 + error as u32);
+        self.error.as_ref().is_some_and(|e| e.contains(&code))
+    }
+
+    /// The custom error code of a failed transaction, if it has one.
+    pub fn code(&self) -> Option<u32> {
+        let error = self.error.as_ref()?;
+        let from = error.find("Custom(")? + 7;
+        error[from..].split(')').next()?.parse().ok()
+    }
 }
 
 pub struct Fork {
@@ -65,6 +84,8 @@ pub struct Fork {
     pub snapshot: Vec<Pubkey>,
     /// Compute units of the last successful transaction.
     pub last_compute_units: u64,
+    /// Program logs of the last version-0 transaction.
+    pub last_logs: Vec<String>,
 }
 
 /// A deterministic key, so two forks can use the same actors.
@@ -136,6 +157,7 @@ impl Fork {
             worker,
             snapshot,
             last_compute_units: 0,
+            last_logs: Vec::new(),
         };
         fork.load_program(binary);
         for signer in [fork.boss.pubkey(), fork.worker.pubkey()] {
@@ -265,6 +287,20 @@ impl Fork {
         self.svm.get_sysvar::<Clock>().unix_timestamp
     }
 
+    pub fn slot(&self) -> u64 {
+        self.svm.get_sysvar::<Clock>().slot
+    }
+
+    /// Moves to `slot` without changing the time, so two forks that ran a different
+    /// number of transactions can continue at the same slot.
+    pub fn warp_to_slot(&mut self, slot: u64) {
+        let mut clock = self.svm.get_sysvar::<Clock>();
+        assert!(slot >= clock.slot, "cannot move back to slot {slot}");
+        clock.slot = slot;
+        self.svm.set_sysvar(&clock);
+        self.svm.expire_blockhash();
+    }
+
     pub fn advance(&mut self, seconds: u64) {
         advance_clock_by(&mut self.svm, seconds);
     }
@@ -289,6 +325,126 @@ impl Fork {
             );
         }
         outcome(result, &mut self.last_compute_units)
+    }
+
+    /// An independent copy of this fork: same accounts, clock and program.
+    pub fn copy(&self) -> Self {
+        Self {
+            svm: self.svm.clone(),
+            binary: self.binary,
+            boss: self.boss.insecure_clone(),
+            worker: self.worker.insecure_clone(),
+            snapshot: self.snapshot.clone(),
+            last_compute_units: self.last_compute_units,
+            last_logs: Vec::new(),
+        }
+    }
+
+    /// Deserializes a program account.
+    pub fn read<T: AccountDeserialize>(&self, address: &Pubkey) -> T {
+        let account = self
+            .svm
+            .get_account(address)
+            .unwrap_or_else(|| panic!("{address} does not exist"));
+        T::try_deserialize(&mut account.data.as_slice())
+            .unwrap_or_else(|error| panic!("{address} does not deserialize: {error:?}"))
+    }
+
+    pub fn exists(&self, address: &Pubkey) -> bool {
+        self.svm
+            .get_account(address)
+            .is_some_and(|account| account.lamports > 0)
+    }
+
+    /// The transaction a wallet sends for the modular instructions: version 0 with
+    /// every non-signer account in a lookup table, within the 1232-byte packet.
+    fn v0(&mut self, instructions: &[Instruction], signers: &[&Keypair]) -> VersionedTransaction {
+        let signing: Vec<Pubkey> = signers.iter().map(|s| s.pubkey()).collect();
+        let addresses: Vec<Pubkey> = instructions
+            .iter()
+            .flat_map(|instruction| &instruction.accounts)
+            .map(|meta| meta.pubkey)
+            .filter(|address| !signing.contains(address))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let table = AddressLookupTableAccount {
+            key: Pubkey::new_unique(),
+            addresses,
+        };
+        // An active lookup table: 56 bytes of metadata, then the addresses.
+        let mut data = vec![0_u8; 56];
+        data[..4].copy_from_slice(&1_u32.to_le_bytes());
+        data[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
+        for address in &table.addresses {
+            data.extend_from_slice(address.as_ref());
+        }
+        self.svm
+            .set_account(
+                table.key,
+                Account {
+                    lamports: INITIAL_LAMPORTS,
+                    data,
+                    owner: solana_sdk::pubkey!("AddressLookupTab1e1111111111111111111111111"),
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            )
+            .unwrap();
+        advance_slot(&mut self.svm);
+        let mut all = vec![
+            solana_compute_budget_interface::ComputeBudgetInstruction::set_compute_unit_limit(
+                1_400_000,
+            ),
+        ];
+        all.extend_from_slice(instructions);
+        let message = VersionedMessage::V0(
+            v0::Message::try_compile(
+                &signers[0].pubkey(),
+                &all,
+                &[table],
+                self.svm.latest_blockhash(),
+            )
+            .unwrap(),
+        );
+        VersionedTransaction::try_new(message, signers).unwrap()
+    }
+
+    /// Serialized size of the version-0 transaction for `instructions`.
+    pub fn v0_size(&mut self, instructions: &[Instruction], signers: &[&Keypair]) -> usize {
+        let transaction = self.v0(instructions, signers);
+        1 + 64 * transaction.signatures.len() + transaction.message.serialize().len()
+    }
+
+    /// Sends a version-0 transaction, `signers[0]` paying, and moves to the next slot.
+    pub fn send_v0(&mut self, instructions: &[Instruction], signers: &[&Keypair]) -> Outcome {
+        let transaction = self.v0(instructions, signers);
+        let result = self.svm.send_transaction(transaction);
+        advance_slot(&mut self.svm);
+        self.last_logs = match &result {
+            Ok(meta) => meta.logs.clone(),
+            Err(failure) => failure.meta.logs.clone(),
+        };
+        outcome(result, &mut self.last_compute_units)
+    }
+
+    /// Like `send_v0`, and panics with the logs if the transaction fails.
+    pub fn must_v0(&mut self, instructions: &[Instruction], signers: &[&Keypair]) -> Outcome {
+        let result = self.send_v0(instructions, signers);
+        assert!(
+            result.ok(),
+            "transaction failed on {:?}: {:?}\n{}",
+            self.binary,
+            result.error,
+            self.last_logs.join("\n")
+        );
+        result
+    }
+
+    /// Whether the version-0 transaction would succeed, without changing anything.
+    pub fn would_succeed(&mut self, instructions: &[Instruction], signers: &[&Keypair]) -> bool {
+        let transaction = self.v0(instructions, signers);
+        self.svm.simulate_transaction(transaction).is_ok()
     }
 
     /// Data of every snapshot account plus `extra`, for comparing two forks.
