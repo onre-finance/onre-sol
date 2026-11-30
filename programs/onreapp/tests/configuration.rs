@@ -206,6 +206,7 @@ fn create_vault(boss: Pubkey, kind: model::VaultKind, id: u64, target: u16) -> I
             } else {
                 0
             },
+            hard_wall_target_bps: 0,
         },
     )
 }

@@ -15,6 +15,8 @@ pub(super) struct VaultContext {
     pub balance: u64,
     pub refill_target_bps: u16,
     pub refill_share_bps: u16,
+    /// Hard-wall target the Prop AMM curve uses; see `VaultConfig::curve_target_bps`.
+    pub curve_target_bps: u16,
 }
 
 pub(super) struct LiquidityContext {
@@ -92,21 +94,28 @@ fn validate_role(
         value.amount
     };
     let data = vault.try_borrow_data()?;
-    let (refill_target_bps, refill_share_bps) = if data.starts_with(VaultConfig::DISCRIMINATOR) {
-        let config = VaultConfig::try_deserialize(&mut data.as_ref())?;
-        (config.refill_target_bps, config.refill_share_bps)
-    } else {
-        (0, 0)
-    };
+    let (refill_target_bps, refill_share_bps, curve_target_bps) =
+        if data.starts_with(VaultConfig::DISCRIMINATOR) {
+            let config = VaultConfig::try_deserialize(&mut data.as_ref())?;
+            (
+                config.refill_target_bps,
+                config.refill_share_bps,
+                config.curve_target_bps(),
+            )
+        } else {
+            (0, 0, 0)
+        };
     require!(
         refill_target_bps <= crate::constants::MAX_BASIS_POINTS
-            && refill_share_bps <= crate::constants::MAX_BASIS_POINTS,
+            && refill_share_bps <= crate::constants::MAX_BASIS_POINTS
+            && curve_target_bps <= crate::constants::MAX_BASIS_POINTS,
         OnreError::InvalidAmount
     );
     Ok(VaultContext {
         balance,
         refill_target_bps,
         refill_share_bps,
+        curve_target_bps,
     })
 }
 

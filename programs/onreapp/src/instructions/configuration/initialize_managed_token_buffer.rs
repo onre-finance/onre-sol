@@ -125,7 +125,8 @@ pub fn initialize_managed_token_buffer(ctx: Context<InitializeManagedTokenBuffer
             refill_target_bps: 0,
             refill_share_bps: 0,
             bump,
-            reserved: [0; 64],
+            hard_wall_target_bps: 0,
+            reserved: [0; 62],
         });
         emit!(VaultConfigCreatedEvent {
             boss: destination,

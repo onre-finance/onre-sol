@@ -88,7 +88,7 @@ the domain paths such as `model::pricer::Pricer`.
 | Quoter | 11 | 64 | 83 |
 | PropAmmState | 203 | 128 | 339 |
 | FeeConfig | 53 | 64 | 125 |
-| VaultConfig | 46 | 64 | 118 |
+| VaultConfig | 48 | 62 | 118 |
 | ManagedTokenBufferState | 166 | 128 | 302 |
 | OfferConfig | 335 | 128 | 471 |
 | FulfillmentRequest | 89 | 32 | 129 |
@@ -110,7 +110,7 @@ entry, have the smallest.
 | Quoter | Quoter | Kind, instance ID, enabled, bump. |
 | PropAmmState | PropAmmState | Parent quoter, bound asset/managed pair, embedded config, rolling volumes, previous directional net volumes, epoch, buy/sell counts, bump. |
 | FeeConfig | FeeConfig | Instance ID, Fee vault reference, input-token decimals, basis points, minimum input fee, enabled, bump. |
-| ConfigurableVault | VaultConfig | Kind, instance ID, withdrawal destination, refill target, refill share (Solana-only), bump. |
+| ConfigurableVault | VaultConfig | Kind, instance ID, withdrawal destination, refill target, refill share (Solana-only), bump, hard-wall target (Solana-only). |
 | BufferState | ManagedTokenBufferState | Managed mint, three vault references, supply baseline, watermark, accrual time, APR, fee settings, bump. |
 | OfferConfig | OfferConfig | Directed mint pair, instance ID, access, execution, direction, pricer/quoter/pressure-state/fee/proceeds/source/destination references, decimals, enabled, bump. |
 | FulfillmentRequest | FulfillmentRequest | Offer, user, numeric request ID, gross input, fulfilled gross input, bump. |
@@ -187,14 +187,14 @@ repeat creation; shared accounts are not implicitly initialized or overwritten b
 | `create_pricer` | Creates an enabled instance with zero vectors; `add_pricer_vector` schedules prices. |
 | `sync_onyc_pricer_from_main_offer` | Before the one-way BUFFER switch, replaces the vectors of ONyc's canonical Pricer with those of the legacy main offer, unchanged. In that period `add_pricer_vector` rejects this Pricer. See [`MODULAR_TAKE_OFFER.md`](MODULAR_TAKE_OFFER.md#onyc-before-the-buffer-switch). |
 | `create_quoter` | Creates enabled dispatch configuration for one kind and instance ID. |
-| `create_vault_config` | Creates a vault authority/config with a nonzero destination; creates no ATA. Refill targets and refill shares are allowed only for Liquidity and cannot exceed 10,000 bps. |
+| `create_vault_config` | Creates a vault authority/config with a nonzero destination; creates no ATA. Refill targets, refill shares and hard-wall targets are allowed only for Liquidity and cannot exceed 10,000 bps. |
 | `create_fee_config` | Requires an existing generic `["vault", Fee, id]` vault (not a BUFFER fee vault, which can withdraw only its managed mint; `update_fee_config` applies the same rule) and binds the policy to input-token decimals (at most 18, immutable); percentage fees are capped at 1,000 bps and the minimum is stored in base units of a token with those decimals. |
 | `create_prop_amm_state` | Requires an enabled PropAmm quoter, a registered managed mint, and a boss-selected external mint. Validates curve/cadence/epoch settings and creates zero pressure with the current timestamp. Repeat creation cannot rebind the pair. |
 | `create_offer_config` | Takes a boss-chosen `instance_id` that, with the mint pair, derives the offer address. Requires exactly one registered managed mint and a Pricer for it. The boss chooses the external mint in the Pricer's denomination. Validates mint decimals, enabled components, Prop AMM pair binding, and vault kinds. |
 | `set_managed_token_enabled` / `set_pricer_enabled` / `set_quoter_enabled` / `set_fee_config_enabled` / `set_offer_config_enabled` | Boss-only enable/disable of a component (`NoChange` on a no-op, one event per kind). A disabled component fails execution and creation checks that require it; nothing else changes. |
 | `update_offer_config` | Boss-only replacement of an offer's Pricer (any enabled instance of its managed mint), quoter, pressure link, fee config, proceeds vault and source/destination vaults with the creation rules. Mints, instance ID, access, execution and direction stay immutable. |
 | `update_fee_config` | Boss-only replacement of basis points, minimum fee and Fee-kind vault with the creation rules; instance, token decimals and enabled flag unchanged. |
-| `update_vault_config` | Boss-only replacement of withdrawal destination, refill target and refill share with the creation rules; kind and instance unchanged. Also applies to BUFFER vaults, whose destination is the boss at initialization. |
+| `update_vault_config` | Boss-only replacement of withdrawal destination, refill target, refill share and hard-wall target with the creation rules; kind and instance unchanged. Also applies to BUFFER vaults, whose destination is the boss at initialization. |
 | `update_prop_amm_config` | Boss-only replacement of curve, cadence, epoch and wall settings with the creation limits; the bound pair and accumulated pressure are kept. |
 | `unset_managed_token_market_stats` | Boss-only reset of the MarketStats selection to default (reporting disabled); the MarketStats account is untouched. |
 | `switch_onyc_buffer_to_per_mint` | Boss-only, one-way: accrues the ONyc legacy singleton BUFFER up to now, has the initialized per-mint BUFFER take over its settings and watermark from the current supply, and makes it the only active ONyc BUFFER. |
@@ -328,6 +328,10 @@ and boss-controlled for Liquidity, BufferReserve and Haircut, always to that des
 Liquidity refill targets and refill shares live on the Liquidity vault. A buy sends
 the share of its net input to its destination vault, capped by the deficit to the
 target; zero in either disables buy refills.
+The Liquidity vault also has a hard-wall target, the TVL fraction the Prop AMM curve
+prices against. It is separate from the refill target so a vault can be refilled to,
+say, 10% of TVL while the curve's wall sits at 1%. The curve uses the lower of the two,
+ignoring one that is zero; with both zero it prices against the vault's whole balance.
 Sharing a Liquidity vault across managed tokens also shares actual asset liquidity;
 separate instances are needed when each token must have independent liquidity.
 An offer may also explicitly reuse a legacy ConfigurableVault and its asset ATA,

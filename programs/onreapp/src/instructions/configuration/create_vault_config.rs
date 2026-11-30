@@ -52,12 +52,14 @@ pub fn create_vault_config(
     withdrawal_destination: Pubkey,
     refill_target_bps: u16,
     refill_share_bps: u16,
+    hard_wall_target_bps: u16,
 ) -> Result<()> {
     validate_vault_settings(
         kind,
         withdrawal_destination,
         refill_target_bps,
         refill_share_bps,
+        hard_wall_target_bps,
     )?;
     ctx.accounts.vault.set_inner(VaultConfig {
         kind,
@@ -66,7 +68,8 @@ pub fn create_vault_config(
         refill_target_bps,
         refill_share_bps,
         bump: ctx.bumps.vault,
-        reserved: [0; 64],
+        hard_wall_target_bps,
+        reserved: [0; 62],
     });
     emit!(VaultConfigCreatedEvent {
         boss: ctx.accounts.boss.key(),
@@ -77,25 +80,29 @@ pub fn create_vault_config(
     Ok(())
 }
 
-/// Destination and refill rules shared by creation and updates: a nonzero
-/// destination, and a refill target and refill share of at most 10,000 bps each
-/// that only Liquidity vaults may set.
+/// Destination, refill and hard-wall rules shared by creation and updates: a
+/// nonzero destination, and a refill target, refill share and hard-wall target of
+/// at most 10,000 bps each that only Liquidity vaults may set.
 pub(crate) fn validate_vault_settings(
     kind: VaultKind,
     withdrawal_destination: Pubkey,
     refill_target_bps: u16,
     refill_share_bps: u16,
+    hard_wall_target_bps: u16,
 ) -> Result<()> {
     require!(
         withdrawal_destination != Pubkey::default(),
         OnreError::MissingConfigurableVaultDestination
     );
     require!(
-        refill_target_bps <= MAX_BASIS_POINTS && refill_share_bps <= MAX_BASIS_POINTS,
+        refill_target_bps <= MAX_BASIS_POINTS
+            && refill_share_bps <= MAX_BASIS_POINTS
+            && hard_wall_target_bps <= MAX_BASIS_POINTS,
         OnreError::InvalidAmount
     );
     require!(
-        kind == VaultKind::Liquidity || (refill_target_bps == 0 && refill_share_bps == 0),
+        kind == VaultKind::Liquidity
+            || (refill_target_bps == 0 && refill_share_bps == 0 && hard_wall_target_bps == 0),
         OnreError::InvalidAmount
     );
     Ok(())

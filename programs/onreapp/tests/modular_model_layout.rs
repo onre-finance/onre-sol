@@ -23,7 +23,8 @@ fn model_account_wire_sizes_are_fixed() {
     check_layout::<model::Quoter>(11 + 64);
     check_layout::<model::PropAmmState>(203 + 128);
     check_layout::<model::FeeConfig>(53 + 64);
-    check_layout::<model::VaultConfig>(46 + 64);
+    // The hard-wall target took two bytes of VaultConfig's reserve.
+    check_layout::<model::VaultConfig>(48 + 62);
     check_layout::<model::ManagedTokenBufferState>(166 + 128);
     check_layout::<model::OfferConfig>(335 + 128);
     check_layout::<model::FulfillmentRequest>(89 + 32);

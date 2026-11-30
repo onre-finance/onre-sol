@@ -214,6 +214,7 @@ pub mod onreapp {
         withdrawal_destination: Pubkey,
         refill_target_bps: u16,
         refill_share_bps: u16,
+        hard_wall_target_bps: u16,
     ) -> Result<()> {
         configuration::create_vault_config(
             ctx,
@@ -222,6 +223,7 @@ pub mod onreapp {
             withdrawal_destination,
             refill_target_bps,
             refill_share_bps,
+            hard_wall_target_bps,
         )
     }
 
@@ -411,12 +413,14 @@ pub mod onreapp {
         withdrawal_destination: Pubkey,
         refill_target_bps: u16,
         refill_share_bps: u16,
+        hard_wall_target_bps: u16,
     ) -> Result<()> {
         configuration::update_vault_config(
             ctx,
             withdrawal_destination,
             refill_target_bps,
             refill_share_bps,
+            hard_wall_target_bps,
         )
     }
 

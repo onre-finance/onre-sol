@@ -53,8 +53,10 @@ directional net pressure plus this trade's asset value. The dynamic wall is
 `actual_asset_balance * 10000 / (10000 + sensitivity * effective_volume / actual_asset_balance)`,
 with integer divisions, floored at one asset base unit. Effective pricing
 liquidity is the minimum of that wall and the hard-wall reserve. The reserve is
-actual liquidity for a zero refill target, or `min(actual, token-wide TVL target)`
-otherwise. Utilization is this trade's asset value divided by effective liquidity.
+actual liquidity when the vault sets no target, or `min(actual, token-wide TVL target)`
+otherwise. The target is the lower of the vault's `refill_target_bps` and
+`hard_wall_target_bps`, ignoring one that is zero, so the wall can sit below the level
+the vault is refilled to. Utilization is this trade's asset value divided by effective liquidity.
 The resulting factor multiplies the NAV output in the output mint's base units.
 
 A PropAmm buy requires a funded destination asset vault; a sell requires a funded

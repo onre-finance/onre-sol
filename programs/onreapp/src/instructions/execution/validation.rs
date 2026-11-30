@@ -77,8 +77,8 @@ pub(super) fn validate(
             OfferDirection::ManagedToAsset => liquidity.source.balance,
         },
         curve_target_bps: match a.config.offer_config.direction {
-            OfferDirection::AssetToManaged => liquidity.destination.refill_target_bps,
-            OfferDirection::ManagedToAsset => liquidity.source.refill_target_bps,
+            OfferDirection::AssetToManaged => liquidity.destination.curve_target_bps,
+            OfferDirection::ManagedToAsset => liquidity.source.curve_target_bps,
         },
     })
 }

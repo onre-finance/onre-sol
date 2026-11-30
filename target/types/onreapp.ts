@@ -3432,6 +3432,10 @@ export type Onreapp = {
         {
           "name": "refillShareBps",
           "type": "u16"
+        },
+        {
+          "name": "hardWallTargetBps",
+          "type": "u16"
         }
       ]
     },
@@ -16040,6 +16044,10 @@ export type Onreapp = {
         {
           "name": "refillShareBps",
           "type": "u16"
+        },
+        {
+          "name": "hardWallTargetBps",
+          "type": "u16"
         }
       ]
     },
@@ -23847,6 +23855,15 @@ export type Onreapp = {
             "type": "u8"
           },
           {
+            "name": "hardWallTargetBps",
+            "docs": [
+              "Prop AMM hard-wall target as a fraction of managed-token TVL, separate from",
+              "the refill target so a vault can be refilled to more than the curve prices",
+              "against. Zero means no separate target. See [`VaultConfig::curve_target_bps`]."
+            ],
+            "type": "u16"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Zeroed space for fields added by later versions, so existing accounts need",
@@ -23855,7 +23872,7 @@ export type Onreapp = {
             "type": {
               "array": [
                 "u8",
-                64
+                62
               ]
             }
           }
