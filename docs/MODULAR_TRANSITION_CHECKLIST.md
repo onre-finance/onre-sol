@@ -22,7 +22,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 ## B. Register ONyc as a managed token (nobody notices)
 
 3. `register_managed_token` for ONyc. Keep minting **direct** (the program PDA stays mint authority), because the legacy instructions can only mint directly.
-4. `set_managed_token_mint_limits` to the **same** values as `State` `max_supply` / `max_mint_amount`.
+4. `set_managed_token_mint_limits` to the **same** values as `State` `max_supply` / `max_mint_amount`. Registration starts with no caps (0 / 0), and setting the values already stored fails with `NoChange`, so skip this step while `State` has no caps either. That is the case on mainnet today.
 5. `create_pricer` (USD, instance 0), then `sync_onyc_pricer_from_main_offer`. It copies the main offer's vectors unchanged, so the Pricer gives the same price and NAV adjustment. Before step 19 `add_pricer_vector` is rejected for this Pricer. The rejection applies only to ONyc's USD instance 0 Pricer; other ONyc Pricers and other tokens take `add_pricer_vector` as usual.
 6. `set_managed_token_supply_exclusions` with the same accounts as the legacy exclusion list. It writes the legacy cache too. From now on, change exclusions only through this instruction.
 7. Select ONyc's market stats: `set_managed_token_market_stats` with the legacy `["market_stats"]` singleton, or `initialize_managed_token_market_stats` for a per-mint account.
