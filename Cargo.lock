@@ -2066,6 +2066,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "onre-pricing"
+version = "0.2.0"
+source = "git+https://github.com/onre-finance/jup-onyc-integration?rev=b763a35c15c006a152d1db7765d34def6da171ae#b763a35c15c006a152d1db7765d34def6da171ae"
+
+[[package]]
 name = "onreapp"
 version = "1.0.0"
 dependencies = [
@@ -2074,6 +2079,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "litesvm",
+ "onre-pricing",
  "solana-builtins",
  "solana-compute-budget-interface",
  "solana-instructions-sysvar 5.0.0",

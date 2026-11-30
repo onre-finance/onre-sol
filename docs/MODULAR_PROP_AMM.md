@@ -70,14 +70,18 @@ Output rounds down. Zero output, insufficient raw liquidity, or output below
 Opposite trades offset current net volume but do not erase cadence or already
 carried previous-epoch pressure. Both directional counts advance on linked trades.
 The integer curve and cadence math is shared with the legacy implementation;
-the symmetric policy and tracker are modular. Both trackers share the fixed epoch
-rules below.
+the symmetric policy and tracker are modular. The fixed epoch rules below apply to
+the modular tracker only.
 
 ## Fixed epoch boundaries
 
-The modular and legacy trackers use the same scheduled boundaries, implemented
-once in `instructions/prop_amm/epoch.rs`; the legacy tracker applies them to sell
-pressure only. For epoch duration `E` and stored start `S`:
+The modular tracker uses scheduled boundaries (`instructions/prop_amm/epoch.rs`,
+with the decayed volume from `onre_pricing::hard_wall::effective_volume`). The legacy
+tracker (`open_swap_buy`, `open_swap_sell`) keeps the deployed rules instead: the
+first trade after an epoch ended restarts the epoch at its own timestamp, and until
+then the ended epoch's net sell pressure counts in full. Integrators quoting the
+legacy instructions therefore need no change. For the modular tracker, with epoch
+duration `E` and stored start `S`:
 
 - Before `S + E`, previous net pressure decays linearly and current net pressure
   contributes in full.

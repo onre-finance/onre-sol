@@ -1,6 +1,6 @@
-use crate::constants::{seeds, MAX_BASIS_POINTS, PRICE_DECIMALS};
+use crate::constants::seeds;
 use crate::errors::OnreError;
-use crate::utils::math_utils::ceil_div_u128;
+use crate::utils::pricing::pricing_error;
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::program_option::COption;
 use anchor_lang::system_program;
@@ -159,26 +159,18 @@ pub fn calculate_token_out_amount(
         crate::OnreError::DecimalsExceedMax
     );
 
-    let token_in_amount_u128 = token_in_amount as u128;
-    let price_u128 = price as u128;
-
-    // Calculate: numerator = token_in_amount * 10^(token_out_decimals + 9)
-    let numerator = token_in_amount_u128
-        .checked_mul(10_u128.pow((token_out_decimals + PRICE_DECIMALS) as u32))
-        .ok_or(crate::OnreError::MathOverflow)?;
-
-    // Calculate: denominator = price * 10^token_in_decimals
-    let denominator = price_u128
-        .checked_mul(10_u128.pow(token_in_decimals as u32))
-        .ok_or(crate::OnreError::MathOverflow)?;
-
-    let result = numerator / denominator;
-
-    // Validate result fits in u64 before casting
-    require!(result <= u64::MAX as u128, crate::OnreError::ResultOverflow);
+    // The library converts after deducting a fee; the caller already did, so none here.
+    let result = onre_pricing::buy::calculate_amount_out(
+        token_in_amount,
+        price,
+        0,
+        token_in_decimals,
+        token_out_decimals,
+    )
+    .map_err(|error| pricing_error(error, crate::OnreError::MathOverflow))?;
     require!(result > 0, crate::OnreError::InvalidAmount);
 
-    Ok(result as u64)
+    Ok(result)
 }
 
 /// Formats a u64 number as a decimal string with 9 decimal places
@@ -239,13 +231,9 @@ pub struct CalculateFeeResult {
 /// assert_eq!(result.token_in_net_amount, 950);
 /// ```
 pub fn calculate_fees(token_in_amount: u64, fee_basis_points: u16) -> Result<CalculateFeeResult> {
-    // Calculate fee amount in token_in tokens using ceiling division
-    // This ensures fees always round up in favor of the protocol
-    let fee_numerator = (token_in_amount as u128)
-        .checked_mul(fee_basis_points as u128)
-        .ok_or(crate::OnreError::MathOverflow)?;
-    let token_fee_amount = ceil_div_u128(fee_numerator, MAX_BASIS_POINTS as u128)
-        .ok_or(crate::OnreError::MathOverflow)? as u64;
+    // Ceiling division in `onre-pricing`: fees round up in favor of the protocol.
+    let token_fee_amount = onre_pricing::calculate_fee(token_in_amount, fee_basis_points)
+        .map_err(|error| pricing_error(error, crate::OnreError::MathOverflow))?;
 
     // Amount after fee deduction for the main offer exchange
     let token_net_amount = token_in_amount

@@ -370,8 +370,9 @@ Amounts and supply use SPL-native `u64`; aggregate Prop AMM volume and TVL use
 `u128`. Price uses scale 9; APR/APY use scale 6. TVL is circulating supply ×
 NAV / 1e9, in the managed mint's base units (no decimal normalization). Runtime timestamps use signed Solana Unix `i64`; vector
 timestamps retain the existing `u64` representation. Arithmetic and conversions
-retain checked overflow handling. Modular and legacy Prop AMM share the curve/cadence math and
-the fixed-boundary epoch rules. Operational
+retain checked overflow handling. Modular and legacy Prop AMM share the curve/cadence math, which
+comes from the `onre-pricing` library. Their epochs differ: the modular tracker has fixed
+boundaries, the legacy tracker keeps the deployed, trade-anchored epochs. Operational
 liquidity targets use TVL in managed-token base units before asset conversion, as
 in EVM. NAV execution reuses existing checked pricing, conversion, and BUFFER math.
 

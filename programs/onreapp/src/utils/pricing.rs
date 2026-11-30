@@ -1,15 +1,34 @@
 //! Price selection and arithmetic over vector data, independent of account layouts.
 
-use crate::{
-    model::PricingVector,
-    utils::{mul_div_round_u128, pow_fixed},
-    OnreError,
-};
+use crate::{model::PricingVector, OnreError};
 use anchor_lang::prelude::*;
+use onre_pricing::PricingError;
 
-const INT_SCALE: u128 = 1_000_000_000_000_000_000;
+#[cfg(test)]
 pub(crate) const SECONDS_IN_DAY: u64 = 86_400;
-const APR_SCALE: u128 = 1_000_000;
+
+/// Maps an `onre-pricing` error to the program error this path has always
+/// returned. `overflow` is the caller's arithmetic-overflow error.
+pub(crate) fn pricing_error(error: PricingError, overflow: OnreError) -> Error {
+    match error {
+        PricingError::NoActiveVector | PricingError::TimeBeforeBase => {
+            OnreError::NoActiveVector.into()
+        }
+        PricingError::ZeroPriceNotAllowed => OnreError::ZeroPriceNotAllowed.into(),
+        PricingError::ZeroPriceFixDurationNotAllowed => OnreError::InvalidPriceFixDuration.into(),
+        PricingError::DecimalsExceedMax { .. } => OnreError::DecimalsExceedMax.into(),
+        PricingError::ZeroLiquidity | PricingError::InsufficientLiquidity => {
+            OnreError::InsufficientBalance.into()
+        }
+        PricingError::InvalidAmount
+        | PricingError::InvalidEpochDuration
+        | PricingError::InvalidCadenceConfig
+        | PricingError::InvalidCurveExponent => OnreError::InvalidAmount.into(),
+        // `MathOverflow`, `InvalidBasisPoints` (a fee above 100% used to underflow
+        // the net amount) and any variant a later library version adds.
+        _ => overflow.into(),
+    }
+}
 
 pub struct NavAdjustmentSnapshot {
     pub current_price: u64,
@@ -120,12 +139,8 @@ pub fn get_active_vector_and_current_price(
     Ok((vector, price))
 }
 
-/// Calculates price growth using daily compounding with linear intra-day interpolation
-///
-/// The annual percentage rate is compounded daily, matching the APY semantics
-/// used by market info. For elapsed times that are not an exact number of days,
-/// the remaining fractional day is linearly interpolated between the current
-/// daily-compounded price and the next daily-compounded price.
+/// Price after `elapsed_time` seconds of growth from `base_price`: daily compounding
+/// with linear intra-day interpolation, computed by `onre-pricing`.
 ///
 /// Formula:
 ///   daily_factor = 1 + apr / (APR_SCALE * 365)
@@ -136,80 +151,22 @@ pub fn get_active_vector_and_current_price(
 /// * `apr` - Annual Percentage Rate with scale=6 (10_000 = 1%, 1_000_000 = 100%)
 /// * `base_price` - Starting price with scale=9
 /// * `elapsed_time` - Time elapsed since base_time in seconds
-///
-/// # Returns
-/// * `Ok(u64)` - Calculated price with same scale as base_price
-/// * `Err(OnreError::OverflowError)` - If arithmetic overflow occurs
 pub fn calculate_vector_price(apr: u64, base_price: u64, elapsed_time: u64) -> Result<u64> {
-    if apr == 0 || elapsed_time == 0 {
+    if elapsed_time == 0 {
         return Ok(base_price);
     }
-
-    let daily_increment = INT_SCALE
-        .checked_mul(apr as u128)
-        .ok_or(OnreError::OverflowError)?
-        .checked_add((APR_SCALE * 365) / 2)
-        .ok_or(OnreError::OverflowError)?
-        .checked_div(APR_SCALE * 365)
-        .ok_or(OnreError::OverflowError)?;
-
-    let daily_factor = INT_SCALE
-        .checked_add(daily_increment)
-        .ok_or(OnreError::OverflowError)?;
-
-    let full_days = elapsed_time / SECONDS_IN_DAY;
-    let remaining_seconds = elapsed_time % SECONDS_IN_DAY;
-
-    let full_day_factor =
-        pow_fixed(daily_factor, full_days, INT_SCALE).ok_or(OnreError::OverflowError)?;
-    let full_day_price = mul_div_round_u128(base_price as u128, full_day_factor, INT_SCALE)
-        .ok_or(OnreError::OverflowError)?;
-
-    if remaining_seconds == 0 {
-        if full_day_price > u64::MAX as u128 {
-            return Err(error!(OnreError::OverflowError));
-        }
-
-        return Ok(full_day_price as u64);
-    }
-
-    let next_day_price = mul_div_round_u128(full_day_price, daily_factor, INT_SCALE)
-        .ok_or(OnreError::OverflowError)?;
-    let daily_delta = next_day_price
-        .checked_sub(full_day_price)
-        .ok_or(OnreError::OverflowError)?;
-    let partial_day_delta = mul_div_round_u128(
-        daily_delta,
-        remaining_seconds as u128,
-        SECONDS_IN_DAY as u128,
-    )
-    .ok_or(OnreError::OverflowError)?;
-    let price = full_day_price
-        .checked_add(partial_day_delta)
-        .ok_or(OnreError::OverflowError)?;
-
-    if price > u64::MAX as u128 {
-        return Err(error!(OnreError::OverflowError));
-    }
-
-    Ok(price as u64)
+    // One step of `elapsed_time` seconds from time zero ends exactly at `elapsed_time`.
+    calculate_step_price_at(apr, base_price, 0, elapsed_time, 0)
 }
 
-/// Calculates discrete step price at a specific time
-///
-/// Internal helper function that calculates the step price at any given time
-/// using the discrete interval pricing model.
-///
-/// # Arguments
-/// * `apr` - Annual Percentage Rate scaled by 1_000_000
-/// * `base_price` - Starting price with scale=9
-/// * `base_time` - Unix timestamp when pricing vector starts
-/// * `price_fix_duration` - Duration of each discrete price interval in seconds
-/// * `time` - Specific time to calculate price for
+/// Discrete step price at `time`, computed by `onre-pricing`: `time` snaps to the
+/// end of its `price_fix_duration` interval since `base_time`, and the price grows
+/// from `base_price` to that point as in `calculate_vector_price`.
 ///
 /// # Returns
-/// * `Ok(u64)` - Price at the specified time
-/// * `Err(_)` - If calculation fails or time is invalid
+/// * `Err(NoActiveVector)` - `time` is before `base_time`
+/// * `Err(InvalidPriceFixDuration)` - `price_fix_duration` is zero
+/// * `Err(OverflowError)` - arithmetic overflow
 pub fn calculate_step_price_at(
     apr: u64,
     base_price: u64,
@@ -217,23 +174,8 @@ pub fn calculate_step_price_at(
     price_fix_duration: u64,
     time: u64,
 ) -> Result<u64> {
-    require!(base_time <= time, OnreError::NoActiveVector);
-    require!(price_fix_duration > 0, OnreError::InvalidPriceFixDuration);
-
-    let elapsed_since_start = time.saturating_sub(base_time);
-
-    // Calculate which price interval we're in (discrete intervals)
-    let current_step = elapsed_since_start / price_fix_duration;
-
-    // elapsed_effective = (k + 1) * D  (end-of-current-interval snap)
-    let step_end_time = current_step
-        .checked_add(1)
-        .ok_or(OnreError::OverflowError)?
-        .checked_mul(price_fix_duration)
-        .ok_or(OnreError::OverflowError)?;
-
-    // Use the vector price calculation with the effective elapsed time
-    calculate_vector_price(apr, base_price, step_end_time)
+    onre_pricing::calculate_step_price_at(apr, base_price, base_time, price_fix_duration, time)
+        .map_err(|error| pricing_error(error, OnreError::OverflowError))
 }
 
 #[cfg(test)]
