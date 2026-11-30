@@ -95,17 +95,21 @@ later failure rolls back accounting, BUFFER accrual and token movements together
 
 Refill works for both buy quoters, `Nav` and `PropAmm`, in either access mode. A NAV buy may omit liquidity;
 a PropAmm buy must select a destination from the [supported custody authorities](VAULT_CONFIG_OPERATIONS.md).
-Only a generic Liquidity VaultConfig has a modular `refill_target_bps`; legacy
-configurable vaults and redemption custody use zero, which disables refill.
+Only a generic Liquidity VaultConfig has a modular `refill_target_bps` and
+`refill_share_bps`; legacy configurable vaults and redemption custody use zero,
+which disables refill.
 
-For a nonzero target, after BUFFER accrual and before user output settlement
-(inventory transfer or mint), execution calculates:
+For a nonzero target and share, execution calculates at quote time, before this
+execution's BUFFER accrual and before user output settlement (inventory transfer
+or mint). Like the hard wall, and as on EVM, the TVL uses the circulating supply
+before accrual:
 
 ```
 TVL = floor(circulating_managed_supply * canonical_NAV / 10^9)
 target_asset_units = floor(TVL * target_bps * 10^asset_decimals
                           / (10_000 * 10^managed_decimals))
-refill = min(net_asset_input, max(target_asset_units - selected_balance, 0))
+share = floor(net_asset_input * refill_share_bps / 10_000)
+refill = min(share, max(target_asset_units - selected_balance, 0))
 proceeds = net_asset_input - refill
 ```
 
@@ -117,7 +121,7 @@ cached [supply exclusions](MODULAR_TAKE_OFFER.md#supply-exclusions). When the of
 An initialized per-mint BUFFER retains its existing canonical Pricer requirement.
 
 Curve hard-wall valuation in both directions uses pre-execution supply before
-BUFFER accrual and user issuance/burn. Buy refill uses post-BUFFER, pre-output-settlement supply. Both use
+BUFFER accrual and user issuance/burn. Buy refill uses the same pre-execution supply. Both use
 token-wide NAV rather than an offer's independently selected Pricer. Checked
 arithmetic rejects unrepresentable intermediate values.
 

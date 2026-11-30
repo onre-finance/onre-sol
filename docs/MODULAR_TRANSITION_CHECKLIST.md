@@ -14,20 +14,24 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 
 1. Update every `mint_to` caller (Squads templates, scripts, backend) to pass the nine new trailing accounts, using the program ID as `None`. The current program should ignore extra accounts, so you can do this before the upgrade. Saved transactions with the old account list fail after it.
 2. Deploy the program upgrade. ONyc stays on the legacy BUFFER (`State::onyc_per_mint_buffer_active = false`), so legacy offers, the legacy BUFFER and `mint_to` behave exactly as before.
+    - Build: `anchor build` produces an SBPF v3 binary (ELF flags `0x3`). Mainnet accepts v3, and SIMD-0500 will reject v0, v1 and v2 builds on upgrade. Deploy with Solana CLI 4.3.0 or newer.
+    - Extend first. The upgrade fails with `ProgramData account not large enough` until the program is extended by the build size minus the deployed data length (`solana program show`): `solana program extend <program> <bytes>`. For a 2,189,768-byte build against the 1,914,560 bytes deployed today, that is 275,208 bytes.
+    - SOL: the payer needs the buffer rent (about 11 SOL, returned by the upgrade) plus the extend rent (about 1.4 SOL, permanent).
+    - Order: `write-buffer`, hand the buffer to the upgrade authority, `extend`, `upgrade`.
 
 ## B. Register ONyc as a managed token (nobody notices)
 
 3. `register_managed_token` for ONyc. Keep minting **direct** (the program PDA stays mint authority), because the legacy instructions can only mint directly.
 4. `set_managed_token_mint_limits` to the **same** values as `State` `max_supply` / `max_mint_amount`.
-5. `create_pricer` (USD, instance 0) and `add_pricer_vector` with the **same** vector as the main offer (`base_price`, `apr`, `start_time`, `price_fix_duration`).
+5. `create_pricer` (USD, instance 0), then `sync_onyc_pricer_from_main_offer`. It copies the main offer's vectors unchanged, so the Pricer gives the same price and NAV adjustment. Before step 19 `add_pricer_vector` is rejected for this Pricer. The rejection applies only to ONyc's USD instance 0 Pricer; other ONyc Pricers and other tokens take `add_pricer_vector` as usual.
 6. `set_managed_token_supply_exclusions` with the same accounts as the legacy exclusion list. It writes the legacy cache too. From now on, change exclusions only through this instruction.
 7. Select ONyc's market stats: `set_managed_token_market_stats` with the legacy `["market_stats"]` singleton, or `initialize_managed_token_market_stats` for a per-mint account.
 8. `initialize_managed_token_buffer` for ONyc. It stays inactive until step 19. The switch creates the ONyc ATAs of its three vaults if they are missing.
 9. Create the SPL mint multisig now, even if CCIP comes much later (system `create_account` + `InitializeMultisig` under ONyc's token program):
     - `m = 1`;
-    - signers: the program's `["mint_authority"]` PDA, the CCIP BurnMint pool's signer PDA and any other minter you want.
+    - signers: the program's `["mint_authority"]` PDA and the CCIP BurnMint pool's signer PDA, and nothing else.
 
-    The signer set cannot change later, so include every future minter. Creating it changes nothing: the PDA stays mint authority, and the program ignores the multisig while minting is direct.
+    The signer set cannot change later. With `m = 1`, every signer can mint without the program's caps and can move mint authority away with SPL `set_authority`; after that the program cannot mint and the step 28 rollback fails. Add only program addresses that cannot do this, never a wallet. Creating the multisig changes nothing: the PDA stays mint authority, and the program ignores the multisig while minting is direct.
 
 ## C. Run both side by side (partners move at their own pace)
 
@@ -45,7 +49,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 13. Test a small buy, sell and worker redemption (`create_fulfillment_request` → `fulfill_fulfillment_request`) on mainnet.
 14. Move your own frontend first, then each partner whenever they are ready. Old and new quote the same price, so nobody sees a gap.
 15. Until step 19, change both systems in the **same** transaction:
-    - prices: `add_offer_vector` on every legacy ONyc offer + `add_pricer_vector`;
+    - prices: `add_offer_vector` on every legacy ONyc offer + `sync_onyc_pricer_from_main_offer`, with the main offer changed before the copy; Never run the copy after deleting the main offer's vectors: it empties the Pricer too.
     - fees: `update_offer_fee` / `update_offer_permissionless_fee` + `update_fee_config`;
     - caps: `configure_max_supply` / `configure_max_mint_amount` + `set_managed_token_mint_limits`;
     - exclusions: `set_managed_token_supply_exclusions` only.
@@ -57,15 +61,14 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 18. Build **one** Squads transaction:
     1. `switch_onyc_buffer_to_per_mint`: final legacy accrual, then the per-mint BUFFER takes over the APR, fees and high-water mark. This cannot be undone.
     2. `delete_all_offer_vectors` for **every** legacy ONyc offer, including `State::main_offer`.
+    3. `set_offer_disabled(true)` on every legacy ONyc offer and `set_redemption_offer_disabled(true)` on every legacy redemption offer. Without this, a legacy redemption request can still be created after the switch and can never be fulfilled. Cancelling stays possible.
 
-    Keep them in one transaction. Deleting the vectors first would break `mint_to` and `settle_buffer`, while switching first would let a legacy trade mint without accruing.
+    Keep all of it in one transaction. Deleting the vectors first would break `mint_to` and `settle_buffer`, while switching first would let a legacy trade mint without accruing.
 19. Execute it. Modular `take_offer` keeps working with the same accounts. Legacy `take_offer_v2`, `take_offer_permissionless_v2`, Prop AMM buy and sell, and redemption fulfillment now fail because there is no active vector.
 
 ## E. Turn off the old stuff
 
-20. Lock the legacy offers a second time:
-    - `set_offer_disabled(true)` on every legacy ONyc offer;
-    - `set_redemption_offer_disabled(true)` on every legacy redemption offer, which also blocks new legacy redemption requests.
+20. Check that every legacy ONyc offer and every legacy redemption offer is disabled (step 18), and that no legacy redemption request is pending.
 21. Worker jobs (choose the instruction by the switch flag):
     - replace `settle_buffer` with `settle_managed_token_buffer`;
     - replace `refresh_market_stats` (it now fails) with `refresh_managed_token_supply_exclusions` + `refresh_managed_token_market_stats`.
@@ -101,3 +104,9 @@ Not before step 19: legacy instructions only mint directly, so with a multisig t
     - Rollback: `disable_managed_token_mint_multisig` alone. It reclaims mint authority to the PDA by signing as the multisig member.
     - Clients that always pass the multisig are not affected: the program ignored it before the flip and mints through it afterwards. A client that does not pass it fails with `MintMultisigRequired` from the flip on.
     - CCIP mints are outside ONyc's per-mint caps. The BUFFER accrues on them only from the next settle or trade.
+
+## Rollback
+
+- **Before step 19:** upgrading back to the previous program is safe. Legacy offers, the legacy BUFFER and `mint_to` (old account list) work as before, and the modular accounts created so far are simply unused. Upgrading forward again keeps them.
+- **After step 19:** do not roll back. The previous program fails on buys, `mint_to` and `settle_buffer` until the legacy vectors are re-added and the offers re-enabled, and it goes back to the legacy BUFFER settings and timestamp.
+- **Rollback binary:** keep the previous program built as SBPF v3. Once SIMD-0500 is active, the v0 binary deployed today cannot be deployed again.

@@ -459,6 +459,28 @@ all older vectors with `PricerVectorEvictedEvent`. Up to ten slots are available
 so `TooManyVectors` only occurs when active, previous and scheduled vectors fill
 them. `PricerVectorAddedEvent` includes boss, Pricer, complete vector, and timestamp.
 
+### ONyc before the BUFFER switch
+
+While legacy ONyc offers are live, ONyc's canonical Pricer (USD, instance zero) must
+give the main offer's price, or the two can be traded against each other. Until the
+one-way BUFFER switch:
+
+- `add_pricer_vector` rejects that Pricer (`OnycPricerFollowsMainOffer`). Other
+  ONyc Pricers and other tokens are not affected.
+- `sync_onyc_pricer_from_main_offer` (boss only) replaces all of its vectors with
+  the vectors of `State::main_offer`, slot by slot and unchanged. Past start times
+  are kept, so the Pricer also reports the main offer's NAV adjustment.
+- The copy fails without changes if a legacy vector is outside a Pricer limit that
+  legacy offers do not have: a step longer than one day, an APR above 100%, or a
+  base time after the start time.
+- It emits `OnycPricerSyncedEvent` with boss, Pricer, main offer, the complete
+  vector set and timestamp.
+
+To change the ONyc price in this period, change the legacy vectors and call the
+copy in the same transaction. After the switch the copy fails
+(`LegacyBufferRetired`) and `add_pricer_vector` works for this Pricer as for any
+other.
+
 `delete_pricer_vector(vector_start_time)` removes one vector that has not started
 yet (`StartTimeInPast` otherwise, `VectorNotFound` if absent).
 `delete_all_pricer_vectors` clears every vector, including the active one; pricing

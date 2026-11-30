@@ -1,6 +1,6 @@
 use crate::{
     constants::{seeds::STATE, MAX_PRICER_APR, MAX_PRICE_FIX_DURATION},
-    model::{seeds::PRICER, Pricer, PricingVector},
+    model::{seeds::PRICER, Pricer, PricingDenomination, PricingVector},
     state::State,
     utils::pricing,
     OnreError,
@@ -24,6 +24,8 @@ pub struct PricerVectorEvictedEvent {
 /// Append a scheduled vector to an independent Pricer; boss only. Older vectors
 /// are evicted first with the rule shared with legacy offers and EVM: the active
 /// vector, the one before it, and all future vectors are kept.
+/// Before the one-way BUFFER switch, ONyc's canonical Pricer is rejected: it must
+/// equal the legacy main offer and is set by `sync_onyc_pricer_from_main_offer`.
 #[derive(Accounts)]
 pub struct AddPricerVector<'info> {
     #[account(
@@ -41,7 +43,11 @@ pub struct AddPricerVector<'info> {
     #[account(
         seeds = [STATE],
         bump = state.bump,
-        has_one = boss @ OnreError::InvalidBoss
+        has_one = boss @ OnreError::InvalidBoss,
+        constraint = !(state.onyc_legacy_buffer_active()
+            && pricer.managed_mint == state.onyc_mint
+            && pricer.denomination == PricingDenomination::Usd
+            && pricer.instance_id == 0) @ OnreError::OnycPricerFollowsMainOffer
     )]
     pub state: Box<Account<'info, State>>,
 

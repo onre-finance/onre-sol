@@ -168,7 +168,8 @@ export const OnreappErrorCode = {
   PricerAprTooHigh: 6165,
   BufferReserveExcludedFromSupply: 6166,
   CannotUnregisterOnyc: 6167,
-  ManagedTokenStillInUse: 6168
+  ManagedTokenStillInUse: 6168,
+  OnycPricerFollowsMainOffer: 6169
 };
 
 export type OnreappErrorName = keyof typeof OnreappErrorCode;
