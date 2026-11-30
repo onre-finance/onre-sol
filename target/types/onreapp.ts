@@ -13082,6 +13082,57 @@ export type Onreapp = {
       "args": []
     },
     {
+      "name": "syncOnycPricerFromMainOffer",
+      "docs": [
+        "Copies the legacy main offer's vectors into ONyc's canonical Pricer, unchanged;",
+        "boss only, before the one-way BUFFER switch."
+      ],
+      "discriminator": [
+        150,
+        252,
+        0,
+        26,
+        38,
+        159,
+        150,
+        127
+      ],
+      "accounts": [
+        {
+          "name": "pricer",
+          "writable": true
+        },
+        {
+          "name": "mainOffer"
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "takeOffer",
       "docs": [
         "Execute an offer using reusable model accounts.",
@@ -17715,6 +17766,19 @@ export type Onreapp = {
       ]
     },
     {
+      "name": "onycPricerSyncedEvent",
+      "discriminator": [
+        49,
+        87,
+        194,
+        95,
+        148,
+        254,
+        50,
+        234
+      ]
+    },
+    {
       "name": "onycTokensMintedEvent",
       "discriminator": [
         241,
@@ -18966,11 +19030,16 @@ export type Onreapp = {
     },
     {
       "code": 6169,
+      "name": "onycPricerFollowsMainOffer",
+      "msg": "Before the BUFFER switch, ONyc's canonical Pricer is set only by sync_onyc_pricer_from_main_offer"
+    },
+    {
+      "code": 6170,
       "name": "notWhitelisted",
       "msg": "Whitelisted offers require the user's whitelist entry"
     },
     {
-      "code": 6170,
+      "code": 6171,
       "name": "offerNotWhitelisted",
       "msg": "Only Whitelisted offers have a whitelist"
     }
@@ -21124,8 +21193,9 @@ export type Onreapp = {
         "One immutable directed mint pair, access and execution mode, with replaceable",
         "component references.",
         "",
-        "The boss selects the external asset. Pricer replacements must match the managed",
-        "mint and the currently selected Pricer's denomination."
+        "The boss selects the external asset. A Pricer, at creation or replacement, must",
+        "be enabled and price the offer's managed mint. Its denomination is not checked:",
+        "`PricingDenomination::Usd` is the only one; adding another needs that check."
       ],
       "type": {
         "kind": "struct",
@@ -22038,6 +22108,46 @@ export type Onreapp = {
           {
             "name": "performanceFeeHighWatermarkEnabled",
             "type": "bool"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "onycPricerSyncedEvent",
+      "docs": [
+        "Records the Pricer's complete vector set after the copy."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "pricer",
+            "type": "pubkey"
+          },
+          {
+            "name": "mainOffer",
+            "type": "pubkey"
+          },
+          {
+            "name": "vectors",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "pricingVector"
+                  }
+                },
+                10
+              ]
+            }
           },
           {
             "name": "timestamp",

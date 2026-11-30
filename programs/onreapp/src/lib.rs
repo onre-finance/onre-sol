@@ -156,6 +156,14 @@ pub mod onreapp {
         configuration::add_pricer_vector(ctx, vector)
     }
 
+    /// Copies the legacy main offer's vectors into ONyc's canonical Pricer, unchanged;
+    /// boss only, before the one-way BUFFER switch.
+    pub fn sync_onyc_pricer_from_main_offer(
+        ctx: Context<SyncOnycPricerFromMainOffer>,
+    ) -> Result<()> {
+        configuration::sync_onyc_pricer_from_main_offer(ctx)
+    }
+
     /// Deletes one Pricer vector that has not started yet; boss only.
     pub fn delete_pricer_vector(
         ctx: Context<DeletePricerVector>,

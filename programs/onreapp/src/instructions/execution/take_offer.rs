@@ -80,8 +80,9 @@ pub fn take_offer(
 
 /// One offer execution, shared by `take_offer` and worker fills: validates the
 /// configuration against the route, authorizes, quotes at the current price and
-/// fee, accrues the active BUFFER, records pressure, settles, then refreshes
-/// BUFFER supply and market stats. Returns the executed quote.
+/// fee, sizes the buy refill, accrues the active BUFFER, records pressure,
+/// settles, then refreshes BUFFER supply and market stats. Returns the executed
+/// quote.
 pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
     program_id: &Pubkey,
     a: &mut A,
@@ -92,7 +93,7 @@ pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
 ) -> Result<OfferQuote> {
     let now = Clock::get()?.unix_timestamp;
     let time = u64::try_from(now).map_err(|_| OnreError::InvalidTimestamp)?;
-    let (route, mut quote, max_supply, max_mint, buffer_active) = {
+    let (route, quote, max_supply, max_mint, buffer_active) = {
         let e = a.execution()?;
         let route = validation::validate(program_id, &e, authority_bump)?;
         authorize(&e)?;
@@ -133,6 +134,21 @@ pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
             quote.amount_out >= minimum_amount_out,
             OnreError::MinimumOutNotMet
         );
+        // The buy refill target uses the supply before this execution's BUFFER
+        // accrual, like the Prop AMM hard wall above and as on EVM, where the
+        // BUFFER accrues inside the managed token's mint, after the refill.
+        if route.direction == OfferDirection::AssetToManaged
+            && route.destination_target_bps > 0
+            && route.destination_share_bps > 0
+        {
+            let target = liquidity_target::target(&e, route.destination_target_bps, time)?;
+            quote.liquidity_refill_amount = liquidity_target::refill_amount(
+                target,
+                route.destination_balance,
+                quote.net_input_amount,
+                route.destination_share_bps,
+            );
+        }
 
         let (max_supply, max_mint) = e.config.managed_token.mint_limits();
         let buffer_active = buffer::accrue_before_execution(
@@ -147,22 +163,12 @@ pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
     };
     a.reload_managed_mint()?;
 
-    let pressure_linked = {
-        let e = a.execution()?;
-        if route.direction == OfferDirection::AssetToManaged
-            && route.destination_target_bps > 0
-            && route.destination_share_bps > 0
-        {
-            let target = liquidity_target::target(&e, route.destination_target_bps, time)?;
-            quote.liquidity_refill_amount = liquidity_target::refill_amount(
-                target,
-                route.destination_balance,
-                quote.net_input_amount,
-                route.destination_share_bps,
-            );
-        }
-        e.config.offer_config.pressure_state().is_some()
-    };
+    let pressure_linked = a
+        .execution()?
+        .config
+        .offer_config
+        .pressure_state()
+        .is_some();
     if pressure_linked {
         prop_amm::record(
             a.prop_amm_state_mut()
