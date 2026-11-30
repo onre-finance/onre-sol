@@ -1,6 +1,6 @@
-//! Differential check of the program's own math against the `onre-pricing` library:
-//! what the program delegates to it must match, and what it keeps is pinned here so a
-//! library update that closes the gap is noticed.
+//! The program's pricing entry points against direct `onre-pricing` calls, on random
+//! inputs. The program delegates this math to the library, so a mismatch means a
+//! wrapper changed an input, an output or which case it rejects.
 use onre_pricing::{
     buy, sell,
     types::{DampeningState, LiquidityParams},
@@ -126,7 +126,12 @@ fn compare_sell(phase: u64) -> (u32, u32, u128) {
     for _ in 0..100_000 {
         let (ours_state, dampening) = states(&mut r, now, phase);
         let liquidity = r.range(1_000_000, 50_000_000_000_000);
-        let amount_in = r.range(1_000_000, 20_000_000_000_000_000);
+        // One sell in ten is dust, whose utilization rounds to zero.
+        let amount_in = if r.next() % 10 == 0 {
+            r.range(1, 5_000)
+        } else {
+            r.range(1_000_000, 20_000_000_000_000_000)
+        };
         // ONyc (9 decimals) to a 6-decimal asset, no fee: the raw NAV output.
         let raw = (amount_in as u128 * price as u128 * 1_000_000 / 10_u128.pow(18)) as u64;
         let ours =
@@ -162,23 +167,15 @@ fn compare_sell(phase: u64) -> (u32, u32, u128) {
     (compared, different, max_bps)
 }
 
-/// The library's sell dampening still follows the deployed program: an ended epoch's
-/// net sell volume counts in full until a trade restarts the epoch. This program
-/// uses fixed epoch boundaries and decays it from the scheduled boundary, so the two
-/// agree inside the stored epoch and once it has expired, and differ in between.
-/// Sell dampening therefore stays in the program until the library follows.
 #[test]
-fn sell_dampening_matches_except_in_the_epoch_after_the_stored_one() {
-    let (compared, different, _) = compare_sell(0);
-    assert!(compared > 50_000);
-    assert_eq!(different, 0, "inside the stored epoch");
-    let (compared, different, _) = compare_sell(2);
-    assert!(compared > 50_000);
-    assert_eq!(different, 0, "after two or more epochs");
-    let (compared, different, max_bps) = compare_sell(1);
-    println!("epoch after the stored one: {different} of {compared} differ, up to {max_bps} bps");
-    assert!(
-        different > 0,
-        "the library now uses fixed epoch boundaries: move sells to it"
-    );
+fn sell_dampening_matches_in_every_epoch_phase() {
+    for (phase, name) in [
+        (0, "inside the stored epoch"),
+        (1, "in the epoch after it"),
+        (2, "after two or more epochs"),
+    ] {
+        let (compared, different, max_bps) = compare_sell(phase);
+        assert!(compared > 50_000, "{name}: {compared}");
+        assert_eq!(different, 0, "{name}: up to {max_bps} bps");
+    }
 }
