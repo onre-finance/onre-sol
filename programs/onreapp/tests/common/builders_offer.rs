@@ -759,10 +759,16 @@ pub fn build_open_swap_sell_ix_with_main_offer(
         token_in_mint,
         token_in_program,
     );
+    // ONyc's own token program, which differs from the asset's for Token-2022 assets.
+    let onyc_program = if token_in_mint == onyc_mint {
+        token_in_program
+    } else {
+        token_out_program
+    };
     let offer_vault_onyc_ata = derive_ata(
         &offer_vault_authority_pda,
         canonical_token_out,
-        token_out_program,
+        onyc_program,
     );
     let buffer_vault_onyc_ata =
         derive_ata(&reserve_vault_authority_pda, onyc_mint, token_in_program);
