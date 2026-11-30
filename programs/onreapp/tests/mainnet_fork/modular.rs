@@ -40,12 +40,20 @@ pub fn exclusions(mint: &Pubkey) -> Pubkey {
     pda(&[b"supply_exclusions", mint.as_ref()])
 }
 
+pub fn quoter_at(kind: QuoterKind, instance: u64) -> Pubkey {
+    pda(&[b"quoter", &[kind as u8], &instance.to_le_bytes()])
+}
+
 pub fn quoter(kind: QuoterKind) -> Pubkey {
-    pda(&[b"quoter", &[kind as u8], &0_u64.to_le_bytes()])
+    quoter_at(kind, 0)
+}
+
+pub fn prop_amm_of(quoter: &Pubkey) -> Pubkey {
+    pda(&[b"prop_amm", quoter.as_ref()])
 }
 
 pub fn prop_amm() -> Pubkey {
-    pda(&[b"prop_amm", quoter(QuoterKind::PropAmm).as_ref()])
+    prop_amm_of(&quoter(QuoterKind::PropAmm))
 }
 
 pub fn vault(kind: VaultKind, instance: u64) -> Pubkey {
@@ -208,9 +216,13 @@ pub fn set_mint_limits(boss: &Pubkey, max_supply: u64, max_mint_amount: u64) -> 
 }
 
 pub fn set_managed_token_enabled(boss: &Pubkey, enabled: bool) -> Instruction {
+    set_managed_token_enabled_of(boss, &ONYC, enabled)
+}
+
+pub fn set_managed_token_enabled_of(boss: &Pubkey, mint: &Pubkey, enabled: bool) -> Instruction {
     ix(
         accounts::SetManagedTokenEnabled {
-            managed_token: managed(&ONYC),
+            managed_token: managed(mint),
             state: find_state_pda().0,
             boss: *boss,
         },
@@ -403,13 +415,17 @@ pub fn refresh_stats_with(payer: &Pubkey, pricer: &Pubkey, market_stats: &Pubkey
 }
 
 pub fn initialize_buffer(boss: &Pubkey) -> Instruction {
-    let [reserve, management, performance] = buffer_vaults(&ONYC);
+    initialize_buffer_of(boss, &ONYC)
+}
+
+pub fn initialize_buffer_of(boss: &Pubkey, mint: &Pubkey) -> Instruction {
+    let [reserve, management, performance] = buffer_vaults(mint);
     ix(
         accounts::InitializeManagedTokenBuffer {
-            managed_token: managed(&ONYC),
-            managed_mint: ONYC,
-            pricer: pricer(),
-            buffer_state: buffer(&ONYC),
+            managed_token: managed(mint),
+            managed_mint: *mint,
+            pricer: pricer_at(mint, 0),
+            buffer_state: buffer(mint),
             reserve_vault: reserve,
             management_fee_vault: management,
             performance_fee_vault: performance,
@@ -422,16 +438,20 @@ pub fn initialize_buffer(boss: &Pubkey) -> Instruction {
 }
 
 pub fn create_quoter(boss: &Pubkey, kind: QuoterKind) -> Instruction {
+    create_quoter_at(boss, kind, 0)
+}
+
+pub fn create_quoter_at(boss: &Pubkey, kind: QuoterKind, instance: u64) -> Instruction {
     ix(
         accounts::CreateQuoter {
-            quoter: quoter(kind),
+            quoter: quoter_at(kind, instance),
             state: find_state_pda().0,
             boss: *boss,
             system_program: SYSTEM_PROGRAM_ID,
         },
         instruction::CreateQuoter {
             kind,
-            instance_id: 0,
+            instance_id: instance,
         },
     )
 }
@@ -600,12 +620,20 @@ pub fn set_fee_config_enabled(boss: &Pubkey, fee_config: &Pubkey, enabled: bool)
 }
 
 pub fn create_prop_amm_state(boss: &Pubkey, config: PropAmmConfig) -> Instruction {
+    create_prop_amm_state_for(boss, &quoter(QuoterKind::PropAmm), config)
+}
+
+pub fn create_prop_amm_state_for(
+    boss: &Pubkey,
+    quoter: &Pubkey,
+    config: PropAmmConfig,
+) -> Instruction {
     ix(
         accounts::CreatePropAmmState {
-            quoter: quoter(QuoterKind::PropAmm),
+            quoter: *quoter,
             managed_token: managed(&ONYC),
             asset_mint: USDG,
-            prop_amm_state: prop_amm(),
+            prop_amm_state: prop_amm_of(quoter),
             state: find_state_pda().0,
             boss: *boss,
             system_program: SYSTEM_PROGRAM_ID,
@@ -715,12 +743,19 @@ pub fn set_offer_enabled(boss: &Pubkey, offer: &Pubkey, enabled: bool) -> Instru
     )
 }
 
-pub fn set_offer_pressure_state(boss: &Pubkey, offer: &Pubkey, kind: QuoterKind) -> Instruction {
+/// Attaches the USDG pair tracker to an offer, or detaches it. A NAV offer may do
+/// either; a Prop AMM offer must keep its own.
+pub fn set_offer_pressure_state(
+    boss: &Pubkey,
+    offer: &Pubkey,
+    kind: QuoterKind,
+    attach: bool,
+) -> Instruction {
     ix(
         accounts::SetOfferPressureState {
             offer_config: *offer,
             quoter: quoter(kind),
-            prop_amm_state: (kind == QuoterKind::PropAmm).then(prop_amm),
+            prop_amm_state: attach.then(prop_amm),
             state: find_state_pda().0,
             boss: *boss,
         },
