@@ -12939,6 +12939,57 @@
       "args": []
     },
     {
+      "name": "sync_onyc_pricer_from_main_offer",
+      "docs": [
+        "Copies the legacy main offer's vectors into ONyc's canonical Pricer, unchanged;",
+        "boss only, before the one-way BUFFER switch."
+      ],
+      "discriminator": [
+        150,
+        252,
+        0,
+        26,
+        38,
+        159,
+        150,
+        127
+      ],
+      "accounts": [
+        {
+          "name": "pricer",
+          "writable": true
+        },
+        {
+          "name": "main_offer"
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "take_offer",
       "docs": [
         "Execute an offer using reusable model accounts.",
@@ -17559,6 +17610,19 @@
       ]
     },
     {
+      "name": "OnycPricerSyncedEvent",
+      "discriminator": [
+        49,
+        87,
+        194,
+        95,
+        148,
+        254,
+        50,
+        234
+      ]
+    },
+    {
       "name": "OnycTokensMintedEvent",
       "discriminator": [
         241,
@@ -18781,6 +18845,11 @@
       "code": 6168,
       "name": "ManagedTokenStillInUse",
       "msg": "Managed token must be disabled, with no per-mint BUFFER and no market stats selected"
+    },
+    {
+      "code": 6169,
+      "name": "OnycPricerFollowsMainOffer",
+      "msg": "Before the BUFFER switch, ONyc's canonical Pricer is set only by sync_onyc_pricer_from_main_offer"
     }
   ],
   "types": [
@@ -21844,6 +21913,46 @@
           {
             "name": "performance_fee_high_watermark_enabled",
             "type": "bool"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OnycPricerSyncedEvent",
+      "docs": [
+        "Records the Pricer's complete vector set after the copy."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "pricer",
+            "type": "pubkey"
+          },
+          {
+            "name": "main_offer",
+            "type": "pubkey"
+          },
+          {
+            "name": "vectors",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "PricingVector"
+                  }
+                },
+                10
+              ]
+            }
           },
           {
             "name": "timestamp",
