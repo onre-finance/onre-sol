@@ -344,4 +344,6 @@ pub enum OnreError {
     CannotUnregisterOnyc,
     #[msg("Managed token must be disabled, with no per-mint BUFFER and no market stats selected")]
     ManagedTokenStillInUse,
+    #[msg("Before the BUFFER switch, ONyc's canonical Pricer is set only by sync_onyc_pricer_from_main_offer")]
+    OnycPricerFollowsMainOffer,
 }

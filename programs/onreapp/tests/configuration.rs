@@ -596,6 +596,11 @@ fn duplicate_creation_preserves_existing_pricer_vectors() {
 #[test]
 fn pricer_vector_insertion_uses_empty_slots_and_checks_all_stored_start_times() {
     let mut f = Fixture::new();
+    // The fixture prices ONyc; before the BUFFER switch its canonical Pricer only
+    // follows the main offer, so append after the switch.
+    let mut state: onreapp::state::State = read(&f.svm, find_state_pda().0);
+    state.onyc_per_mint_buffer_active = true;
+    write(&mut f.svm, find_state_pda().0, &state);
     let boss = f.boss.pubkey();
     let selected_pricer = f.selected_pricer;
     let now = get_clock_time(&f.svm);
