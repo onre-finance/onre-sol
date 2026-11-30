@@ -30,6 +30,9 @@ pub struct VaultConfig {
     /// buy refills, 10,000 fills the whole deficit first.
     pub refill_share_bps: u16,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 64],
 }
 
 impl VaultConfig {

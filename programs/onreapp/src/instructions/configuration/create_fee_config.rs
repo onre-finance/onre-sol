@@ -70,6 +70,7 @@ pub fn create_fee_config(
         minimum_fee_amount,
         enabled: true,
         bump: ctx.bumps.fee_config,
+        reserved: [0; 64],
     });
     emit!(FeeConfigCreatedEvent {
         boss: ctx.accounts.boss.key(),

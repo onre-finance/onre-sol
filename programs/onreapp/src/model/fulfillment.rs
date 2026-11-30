@@ -16,6 +16,9 @@ pub struct FulfillmentRequest {
     /// Gross input already filled; the remainder stays escrowed.
     pub fulfilled_input_amount: u64,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 32],
 }
 
 impl FulfillmentRequest {

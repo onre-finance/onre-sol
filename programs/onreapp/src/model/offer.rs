@@ -23,6 +23,9 @@ pub struct WhitelistEntry {
     pub offer_config: Pubkey,
     pub user: Pubkey,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 32],
 }
 
 /// How a trade settles: atomically in `take_offer`, or as an escrowed request that
@@ -82,6 +85,9 @@ pub struct OfferConfig {
     pub token_out_decimals: u8,
     pub enabled: bool,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 128],
 }
 
 /// Optional references, `None` when stored as `Pubkey::default()`.

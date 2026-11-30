@@ -158,6 +158,7 @@ pub fn create_fulfillment_request(
         input_amount,
         fulfilled_input_amount: 0,
         bump: ctx.bumps.fulfillment_request,
+        reserved: [0; 32],
     });
     emit!(FulfillmentRequestedEvent {
         fulfillment_request: a.fulfillment_request.key(),

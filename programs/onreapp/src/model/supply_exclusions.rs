@@ -21,6 +21,9 @@ pub struct ManagedTokenSupplyExclusions {
     pub last_updated_at: i64,
     pub last_updated_slot: u64,
     pub bump: u8,
+    /// Zeroed space for fields added by later versions, so existing accounts need
+    /// no reallocation.
+    pub reserved: [u8; 64],
 }
 
 impl ManagedTokenSupplyExclusions {
