@@ -1,4 +1,4 @@
-use crate::constants::seeds;
+use crate::constants::{seeds, PRICE_DECIMALS};
 use crate::errors::OnreError;
 use crate::utils::pricing::pricing_error;
 use anchor_lang::prelude::*;
@@ -167,7 +167,18 @@ pub fn calculate_token_out_amount(
         token_in_decimals,
         token_out_decimals,
     )
-    .map_err(|error| pricing_error(error, crate::OnreError::MathOverflow))?;
+    .map_err(|error| {
+        // The library reports one overflow error. Keep this program's two: the
+        // scaled input not fitting u128, and an output above u64::MAX.
+        let scale = 10_u128.pow((token_out_decimals + PRICE_DECIMALS) as u32);
+        if error == onre_pricing::PricingError::MathOverflow
+            && (token_in_amount as u128).checked_mul(scale).is_some()
+        {
+            crate::OnreError::ResultOverflow.into()
+        } else {
+            pricing_error(error, crate::OnreError::MathOverflow)
+        }
+    })?;
     require!(result > 0, crate::OnreError::InvalidAmount);
 
     Ok(result)
