@@ -26,6 +26,14 @@ apply to actual issuance, including BUFFER accrual, not inventory transfers.
 Source and destination can reference the same authority: their token accounts
 still differ because one holds the output mint and the other holds the input mint.
 
+A generic Liquidity VaultConfig also carries `hard_wall_target_bps`, the percentage of
+circulating-supply TVL the Prop AMM curve prices against when the vault is the curve's
+asset side (the source of a sell, the destination of a buy). The curve uses the lower
+of `hard_wall_target_bps` and `refill_target_bps`, ignoring one that is zero, and never
+more than the vault's balance. Example: refill target 10% and hard-wall target 1% keep
+the vault topped up to 10% of TVL while sells are priced against 1%. A hard-wall target
+of 30% with a refill target of 20% prices against 20%.
+
 For buys, the destination's generic Liquidity VaultConfig sets two values:
 
 - `refill_target_bps`: the threshold, as a percentage of circulating-supply TVL.
