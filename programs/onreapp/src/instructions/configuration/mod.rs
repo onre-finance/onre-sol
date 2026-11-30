@@ -27,6 +27,7 @@ pub mod update_fee_config;
 pub mod update_offer_config;
 pub mod update_prop_amm_config;
 pub mod update_vault_config;
+pub mod whitelist;
 
 pub use add_pricer_vector::*;
 pub use create_fee_config::*;
@@ -54,3 +55,4 @@ pub use update_fee_config::*;
 pub use update_offer_config::*;
 pub use update_prop_amm_config::*;
 pub use update_vault_config::*;
+pub use whitelist::*;

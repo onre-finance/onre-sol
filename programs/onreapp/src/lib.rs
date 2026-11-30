@@ -273,6 +273,16 @@ pub mod onreapp {
         configuration::create_offer_config(ctx, instance_id, access, execution)
     }
 
+    /// Whitelists `user` on a Whitelisted offer by creating its `WhitelistEntry`; boss only.
+    pub fn add_to_whitelist(ctx: Context<AddToWhitelist>, user: Pubkey) -> Result<()> {
+        configuration::add_to_whitelist(ctx, user)
+    }
+
+    /// Removes a user from an offer's whitelist by closing its `WhitelistEntry`; boss only.
+    pub fn remove_from_whitelist(ctx: Context<RemoveFromWhitelist>) -> Result<()> {
+        configuration::remove_from_whitelist(ctx)
+    }
+
     /// Replaces an offer's Pricer, quoter, pressure link, fee config and vaults with
     /// the creation rules; mints, instance ID, access and execution stay immutable. Boss only.
     pub fn update_offer_config(ctx: Context<UpdateOfferConfig>) -> Result<()> {

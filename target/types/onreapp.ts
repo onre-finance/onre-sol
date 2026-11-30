@@ -411,6 +411,95 @@ export type Onreapp = {
       ]
     },
     {
+      "name": "addToWhitelist",
+      "docs": [
+        "Whitelists `user` on a Whitelisted offer by creating its `WhitelistEntry`; boss only."
+      ],
+      "discriminator": [
+        157,
+        211,
+        52,
+        54,
+        144,
+        81,
+        5,
+        55
+      ],
+      "accounts": [
+        {
+          "name": "offerConfig",
+          "docs": [
+            "Only Whitelisted offers read entries; on any other offer one would do nothing."
+          ]
+        },
+        {
+          "name": "whitelistEntry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  104,
+                  105,
+                  116,
+                  101,
+                  108,
+                  105,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "offerConfig"
+              },
+              {
+                "kind": "arg",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "user",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "burnForNavIncrease",
       "docs": [
         "Burns ONyc from the BUFFER reserve vault to preserve NAV after an asset-base adjustment.",
@@ -10234,6 +10323,54 @@ export type Onreapp = {
       ]
     },
     {
+      "name": "removeFromWhitelist",
+      "docs": [
+        "Removes a user from an offer's whitelist by closing its `WhitelistEntry`; boss only."
+      ],
+      "discriminator": [
+        7,
+        144,
+        216,
+        239,
+        243,
+        236,
+        193,
+        235
+      ],
+      "accounts": [
+        {
+          "name": "whitelistEntry",
+          "writable": true
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "setBufferFeeConfig",
       "docs": [
         "Sets BUFFER fee split parameters.",
@@ -16819,6 +16956,19 @@ export type Onreapp = {
         119,
         77
       ]
+    },
+    {
+      "name": "whitelistEntry",
+      "discriminator": [
+        51,
+        70,
+        173,
+        81,
+        219,
+        192,
+        234,
+        62
+      ]
     }
   ],
   "events": [
@@ -17993,6 +18143,32 @@ export type Onreapp = {
       ]
     },
     {
+      "name": "whitelistEntryAddedEvent",
+      "discriminator": [
+        228,
+        71,
+        76,
+        220,
+        241,
+        217,
+        239,
+        176
+      ]
+    },
+    {
+      "name": "whitelistEntryRemovedEvent",
+      "discriminator": [
+        18,
+        150,
+        87,
+        98,
+        42,
+        215,
+        131,
+        51
+      ]
+    },
+    {
       "name": "workerUpdatedEvent",
       "discriminator": [
         190,
@@ -18856,6 +19032,16 @@ export type Onreapp = {
       "code": 6169,
       "name": "onycPricerFollowsMainOffer",
       "msg": "Before the BUFFER switch, ONyc's canonical Pricer is set only by sync_onyc_pricer_from_main_offer"
+    },
+    {
+      "code": 6170,
+      "name": "notWhitelisted",
+      "msg": "Whitelisted offers require the user's whitelist entry"
+    },
+    {
+      "code": 6171,
+      "name": "offerNotWhitelisted",
+      "msg": "Only Whitelisted offers have a whitelist"
     }
   ],
   "types": [
@@ -20994,6 +21180,9 @@ export type Onreapp = {
           },
           {
             "name": "permissionless"
+          },
+          {
+            "name": "whitelisted"
           }
         ]
       }
@@ -23684,6 +23873,93 @@ export type Onreapp = {
           },
           {
             "name": "haircut"
+          }
+        ]
+      }
+    },
+    {
+      "name": "whitelistEntry",
+      "docs": [
+        "One user's standing access to one Whitelisted offer. PDA",
+        "`[\"whitelist\", offer_config, user]`: the boss creates it to add the user",
+        "and closes it to remove them. `user` is whoever signs `take_offer`, wallet or PDA."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "offerConfig",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "whitelistEntryAddedEvent",
+      "docs": [
+        "`user` can now take `offer_config`."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "offerConfig",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "whitelistEntry",
+            "type": "pubkey"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "whitelistEntryRemovedEvent",
+      "docs": [
+        "`user` can no longer take `offer_config`; the entry's rent went back to the boss."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "offerConfig",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "whitelistEntry",
+            "type": "pubkey"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
           }
         ]
       }

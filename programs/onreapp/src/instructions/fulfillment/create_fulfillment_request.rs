@@ -138,6 +138,9 @@ pub fn create_fulfillment_request(
         &a.state,
         &a.instructions_sysvar,
         approval_message.as_ref(),
+        // Whitelisted Worker offers cannot be created, so no request carries a
+        // whitelist entry; a whitelisted offer would be rejected here regardless.
+        false,
     )?;
     transfer_tokens(
         &a.token_in_mint,

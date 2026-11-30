@@ -346,4 +346,8 @@ pub enum OnreError {
     ManagedTokenStillInUse,
     #[msg("Before the BUFFER switch, ONyc's canonical Pricer is set only by sync_onyc_pricer_from_main_offer")]
     OnycPricerFollowsMainOffer,
+    #[msg("Whitelisted offers require the user's whitelist entry")]
+    NotWhitelisted,
+    #[msg("Only Whitelisted offers have a whitelist")]
+    OfferNotWhitelisted,
 }

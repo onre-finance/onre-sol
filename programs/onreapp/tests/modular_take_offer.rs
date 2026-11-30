@@ -23,6 +23,8 @@ mod pricer_vectors;
 mod supply_exclusions;
 #[path = "modular_take_offer/vault_roles.rs"]
 mod vault_roles;
+#[path = "modular_take_offer/whitelist.rs"]
+mod whitelist;
 
 use anchor_lang::{
     AccountDeserialize, AccountSerialize, AnchorDeserialize, InstructionData, ToAccountMetas,

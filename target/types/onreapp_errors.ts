@@ -169,7 +169,9 @@ export const OnreappErrorCode = {
   BufferReserveExcludedFromSupply: 6166,
   CannotUnregisterOnyc: 6167,
   ManagedTokenStillInUse: 6168,
-  OnycPricerFollowsMainOffer: 6169
+  OnycPricerFollowsMainOffer: 6169,
+  NotWhitelisted: 6170,
+  OfferNotWhitelisted: 6171
 };
 
 export type OnreappErrorName = keyof typeof OnreappErrorCode;

@@ -8,6 +8,21 @@ pub enum OfferAccess {
     Permissioned,
     /// No approval. Instant execution settles through the permissionless intermediary.
     Permissionless,
+    /// Requires the trading user's boss-created `WhitelistEntry` for this offer;
+    /// approvals do not open the offer. Instant execution only: creating a
+    /// whitelisted Worker offer fails.
+    Whitelisted,
+}
+
+/// One user's standing access to one Whitelisted offer. PDA
+/// `["whitelist", offer_config, user]`: the boss creates it to add the user
+/// and closes it to remove them. `user` is whoever signs `take_offer`, wallet or PDA.
+#[account]
+#[derive(InitSpace)]
+pub struct WhitelistEntry {
+    pub offer_config: Pubkey,
+    pub user: Pubkey,
+    pub bump: u8,
 }
 
 /// How a trade settles: atomically in `take_offer`, or as an escrowed request that
