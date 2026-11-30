@@ -19875,6 +19875,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
           }
         ]
       }
@@ -20013,6 +20026,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }
@@ -20377,6 +20403,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                128
+              ]
+            }
           }
         ]
       }
@@ -20481,6 +20520,19 @@ export type Onreapp = {
               "instructions always mint directly. See `utils::program_minter`."
             ],
             "type": "pubkey"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                128
+              ]
+            }
           }
         ]
       }
@@ -20721,6 +20773,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
           }
         ]
       }
@@ -21310,6 +21375,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                128
+              ]
+            }
           }
         ]
       }
@@ -22261,6 +22339,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
           }
         ]
       }
@@ -22741,6 +22832,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                128
+              ]
+            }
           }
         ]
       }
@@ -22803,6 +22907,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
           }
         ]
       }
@@ -23728,6 +23845,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
           }
         ]
       }
@@ -23898,6 +24028,19 @@ export type Onreapp = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "Zeroed space for fields added by later versions, so existing accounts need",
+              "no reallocation."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }
