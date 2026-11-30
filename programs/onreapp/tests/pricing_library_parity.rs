@@ -179,3 +179,61 @@ fn sell_dampening_matches_in_every_epoch_phase() {
         assert_eq!(different, 0, "{name}: up to {max_bps} bps");
     }
 }
+
+/// The deployed program's rule for legacy sell pressure, restated: trade-anchored
+/// epochs, where the ended epoch's net counts in full until a trade rolls the tracker.
+fn deployed_effective_sell_volume(state: &PropAmmPairState, incoming: u64, now: i64) -> u128 {
+    let duration = state.epoch_duration_seconds;
+    let current_net = state
+        .curr_sell_value_stable
+        .saturating_sub(state.curr_buy_value_stable);
+    let (prev_net, curr_net, elapsed) = if state.epoch_start == 0 || now < state.epoch_start {
+        (0, 0, 0)
+    } else {
+        let elapsed = now - state.epoch_start;
+        if elapsed >= duration * 2 {
+            (0, 0, 0)
+        } else if elapsed >= duration {
+            (current_net, 0, 0)
+        } else {
+            (state.prev_net_sell_value_stable, current_net, elapsed)
+        }
+    };
+    prev_net as u128 * (duration - elapsed) as u128 / duration as u128
+        + curr_net as u128
+        + incoming as u128
+}
+
+#[test]
+fn legacy_sell_pressure_follows_the_deployed_rules_across_trades() {
+    use onreapp::instructions::prop_amm::{
+        preview_effective_sell_volume, record_prop_amm_buy, record_prop_amm_sell,
+    };
+    let mut r = Rng(0x2545F4914F6CDD1D);
+    for _ in 0..2_000 {
+        let duration = r.range(60, 86_400) as i64;
+        let mut state = PropAmmPairState {
+            epoch_duration_seconds: duration,
+            cadence_threshold: 20,
+            ..Default::default()
+        };
+        let mut now = 1_800_000_000_i64;
+        for _ in 0..40 {
+            // Steps from seconds to several epochs, to visit every phase.
+            now += r.range(0, 3 * duration as u64) as i64;
+            let incoming = r.range(0, 1_000_000_000_000);
+            assert_eq!(
+                preview_effective_sell_volume(&state, incoming, now).unwrap() as u128,
+                deployed_effective_sell_volume(&state, incoming, now),
+            );
+            let start_before = state.epoch_start;
+            if r.next() % 3 == 0 {
+                record_prop_amm_buy(&mut state, incoming, now).unwrap();
+            } else {
+                record_prop_amm_sell(&mut state, incoming, now).unwrap();
+            }
+            // A roll always restarts the epoch at the trade's own timestamp.
+            assert!(state.epoch_start == start_before || state.epoch_start == now);
+        }
+    }
+}

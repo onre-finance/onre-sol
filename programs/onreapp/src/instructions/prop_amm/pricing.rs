@@ -4,7 +4,6 @@ use crate::instructions::redemption::load_optional_checked_redemption_offer;
 use anchor_lang::prelude::*;
 
 use super::config::PropAmmPairState;
-use super::epoch::Epoch;
 use crate::utils::pricing::pricing_error;
 use onre_pricing::{hard_wall, sell, DampeningState};
 
@@ -168,12 +167,14 @@ pub fn apply_hard_wall_liquidity_factor_at_time(
 }
 
 /// The pair's curve settings and volume tracker as `onre-pricing` reads them, with
-/// `now`. Validates the epoch duration and timestamps as `Epoch::at` does.
+/// `now`. A stored start after `now` (or zero) means no epoch has started.
 fn dampening_state(
     prop_amm_pair_state: &PropAmmPairState,
     now: i64,
 ) -> Result<(DampeningState, u64)> {
-    let (_, duration) = volume_epoch(prop_amm_pair_state, now)?;
+    let epoch_duration = prop_amm_pair_state.epoch_duration_seconds;
+    require!(epoch_duration > 0, crate::OnreError::InvalidAmount);
+    require!(now >= 0, crate::OnreError::InvalidTimestamp);
     Ok((
         DampeningState {
             max_haircut_bps: prop_amm_pair_state.curve_peg_haircut_bps,
@@ -181,8 +182,9 @@ fn dampening_state(
             cadence_threshold: prop_amm_pair_state.cadence_threshold,
             cadence_wave_scaled: prop_amm_pair_state.cadence_wave_scaled,
             wall_sensitivity_scaled: prop_amm_pair_state.wall_sensitivity_scaled,
-            epoch_start: prop_amm_pair_state.epoch_start as u64,
-            epoch_duration_seconds: duration,
+            // A negative start cannot be stored by this program; as "not started".
+            epoch_start: u64::try_from(prop_amm_pair_state.epoch_start).unwrap_or(0),
+            epoch_duration_seconds: epoch_duration as u64,
             sell_volume: prop_amm_pair_state.curr_sell_value_stable,
             buy_volume: prop_amm_pair_state.curr_buy_value_stable,
             sell_trade_count: prop_amm_pair_state.curr_sell_trade_count,
@@ -192,39 +194,45 @@ fn dampening_state(
     ))
 }
 
-/// Legacy volume epochs follow the shared fixed-boundary rules in `epoch`.
-fn volume_epoch(prop_amm_pair_state: &PropAmmPairState, now: i64) -> Result<(Epoch, u64)> {
-    let duration = u64::try_from(prop_amm_pair_state.epoch_duration_seconds)
-        .map_err(|_| crate::OnreError::InvalidAmount)?;
-    Ok((
-        Epoch::at(prop_amm_pair_state.epoch_start, duration, now)?,
-        duration,
-    ))
-}
-
-fn current_net_sell_value_stable(prop_amm_pair_state: &PropAmmPairState) -> u64 {
-    prop_amm_pair_state
-        .curr_sell_value_stable
-        .saturating_sub(prop_amm_pair_state.curr_buy_value_stable)
-}
-
+/// Legacy epochs are anchored to trades, as on the deployed program: the first trade
+/// after the stored epoch ended restarts it at its own timestamp, carrying the net
+/// sell pressure forward once, or clearing it after two or more epochs. The modular
+/// Prop AMM uses the fixed boundaries of `epoch` instead.
 pub fn roll_prop_amm_volume_tracker(
     prop_amm_pair_state: &mut PropAmmPairState,
     now: i64,
 ) -> Result<()> {
-    let (epoch, duration) = volume_epoch(prop_amm_pair_state, now)?;
-    let Some(rollover) = epoch.rollover(duration, now) else {
+    let epoch_duration = prop_amm_pair_state.epoch_duration_seconds;
+    require!(epoch_duration > 0, crate::OnreError::InvalidAmount);
+
+    if prop_amm_pair_state.epoch_start == 0 || now < prop_amm_pair_state.epoch_start {
+        prop_amm_pair_state.epoch_start = now;
+        prop_amm_pair_state.prev_net_sell_value_stable = 0;
+        prop_amm_pair_state.curr_sell_value_stable = 0;
+        prop_amm_pair_state.curr_buy_value_stable = 0;
+        prop_amm_pair_state.curr_sell_trade_count = 0;
         return Ok(());
-    };
-    prop_amm_pair_state.prev_net_sell_value_stable = if rollover.carry_current_net {
-        current_net_sell_value_stable(prop_amm_pair_state)
-    } else {
-        0
-    };
-    prop_amm_pair_state.curr_sell_value_stable = 0;
-    prop_amm_pair_state.curr_buy_value_stable = 0;
-    prop_amm_pair_state.curr_sell_trade_count = 0;
-    prop_amm_pair_state.epoch_start = rollover.start;
+    }
+
+    let elapsed = now
+        .checked_sub(prop_amm_pair_state.epoch_start)
+        .ok_or(crate::OnreError::ArithmeticUnderflow)?;
+    if elapsed >= epoch_duration.saturating_mul(2) {
+        prop_amm_pair_state.prev_net_sell_value_stable = 0;
+        prop_amm_pair_state.curr_sell_value_stable = 0;
+        prop_amm_pair_state.curr_buy_value_stable = 0;
+        prop_amm_pair_state.curr_sell_trade_count = 0;
+        prop_amm_pair_state.epoch_start = now;
+    } else if elapsed >= epoch_duration {
+        prop_amm_pair_state.prev_net_sell_value_stable = prop_amm_pair_state
+            .curr_sell_value_stable
+            .saturating_sub(prop_amm_pair_state.curr_buy_value_stable);
+        prop_amm_pair_state.curr_sell_value_stable = 0;
+        prop_amm_pair_state.curr_buy_value_stable = 0;
+        prop_amm_pair_state.curr_sell_trade_count = 0;
+        prop_amm_pair_state.epoch_start = now;
+    }
+
     Ok(())
 }
 
@@ -263,17 +271,9 @@ pub fn preview_effective_sell_volume(
     current_sell_value_stable: u64,
     now: i64,
 ) -> Result<u64> {
-    let (_, duration) = volume_epoch(prop_amm_pair_state, now)?;
-    let effective = hard_wall::effective_volume(
-        prop_amm_pair_state.epoch_start as u64,
-        duration,
-        now as u64,
-        prop_amm_pair_state.prev_net_sell_value_stable as u128,
-        current_net_sell_value_stable(prop_amm_pair_state) as u128,
-        current_sell_value_stable as u128,
-    )
-    .map_err(|error| pricing_error(error, crate::OnreError::MathOverflow))?;
-    u64::try_from(effective).map_err(|_| crate::OnreError::MathOverflow.into())
+    let (dampening, time) = dampening_state(prop_amm_pair_state, now)?;
+    sell::preview_effective_sell_volume(&dampening, current_sell_value_stable, time)
+        .map_err(|error| pricing_error(error, crate::OnreError::MathOverflow))
 }
 
 /// W = L / (1 + sensitivity * V / L), computed by `onre-pricing`.

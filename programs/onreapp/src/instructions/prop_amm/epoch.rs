@@ -1,4 +1,5 @@
-//! Fixed-boundary volume epochs shared by the legacy and modular Prop AMM trackers.
+//! Fixed-boundary volume epochs of the modular Prop AMM tracker. The legacy tracker
+//! keeps the deployed, trade-anchored epochs (`pricing::roll_prop_amm_volume_tracker`).
 //!
 //! The decayed volume itself is computed by `onre-pricing` with the same boundaries;
 //! this module classifies the clock and rolls stored state.

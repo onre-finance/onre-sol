@@ -562,10 +562,9 @@ fn test_prop_amm_volume_tracker_rolls_and_resets_epochs() {
 }
 
 #[test]
-fn test_prop_amm_volume_tracker_uses_fixed_epoch_boundaries() {
-    // Same rules as the modular tracker and the EVM Prop AMM: D=100, net sells of
-    // 100 during [100, 200). Solana treats epoch_start 0 as unstarted, so the EVM
-    // example's timeline is shifted by 100.
+fn test_prop_amm_volume_tracker_keeps_trade_anchored_epochs() {
+    // The legacy tracker keeps the deployed rules, unlike the modular tracker's fixed
+    // boundaries: D=100, net sells of 100 during [100, 200).
     let mut state = PropAmmPairState {
         cadence_threshold: 10,
         cadence_wave_scaled: 10_000,
@@ -575,32 +574,36 @@ fn test_prop_amm_volume_tracker_uses_fixed_epoch_boundaries() {
         curr_sell_trade_count: 5,
         ..Default::default()
     };
-    // Previous-epoch pressure decays from the scheduled boundary, without a roll.
-    for (now, expected) in [(200, 100), (250, 50), (299, 1), (300, 0)] {
+    // Until a trade rolls the tracker, the ended epoch's net counts in full for one
+    // more epoch, then expires.
+    for (now, expected) in [(200, 100), (250, 100), (299, 100), (300, 0)] {
         assert_eq!(
             preview_effective_sell_volume(&state, 0, now).unwrap(),
             expected
         );
     }
-    assert_eq!(preview_effective_sell_volume(&state, 20, 299).unwrap(), 21);
-    // Cadence counts expire at the same boundary.
+    assert_eq!(preview_effective_sell_volume(&state, 20, 299).unwrap(), 120);
+    // Cadence counts expire when the stored epoch ends.
     assert!(cadence_wave_y_for_quote_scaled(&state, 199).unwrap() > 0);
     assert_eq!(cadence_wave_y_for_quote_scaled(&state, 200).unwrap(), 0);
 
-    // A late sell keeps the epoch aligned at 200 instead of restarting at 299.
+    // A late sell restarts the epoch at its own timestamp and carries the net once.
     record_prop_amm_sell(&mut state, 20, 299).unwrap();
-    assert_eq!(state.epoch_start, 200);
+    assert_eq!(state.epoch_start, 299);
     assert_eq!(state.prev_net_sell_value_stable, 100);
     assert_eq!(state.curr_sell_value_stable, 20);
     assert_eq!(state.curr_sell_trade_count, 1);
-    assert_eq!(preview_effective_sell_volume(&state, 0, 299).unwrap(), 21);
-    // The old 100 is gone at 300; the new 20 then starts its own decay.
-    assert_eq!(preview_effective_sell_volume(&state, 0, 300).unwrap(), 20);
-    assert_eq!(preview_effective_sell_volume(&state, 0, 350).unwrap(), 10);
+    // The carried 100 now decays from 299, next to the new 20.
+    assert_eq!(preview_effective_sell_volume(&state, 0, 299).unwrap(), 120);
+    assert_eq!(preview_effective_sell_volume(&state, 0, 349).unwrap(), 70);
+    assert_eq!(preview_effective_sell_volume(&state, 0, 398).unwrap(), 21);
+    // From 399 the new 20 is itself the ended epoch's net, in full until 499.
+    assert_eq!(preview_effective_sell_volume(&state, 0, 399).unwrap(), 20);
+    assert_eq!(preview_effective_sell_volume(&state, 0, 499).unwrap(), 0);
 
-    // After two or more elapsed epochs history expires but alignment is preserved.
+    // After two or more elapsed epochs a trade clears history and restarts at its time.
     roll_prop_amm_volume_tracker(&mut state, 1_234).unwrap();
-    assert_eq!(state.epoch_start, 1_200);
+    assert_eq!(state.epoch_start, 1_234);
     assert_eq!(state.prev_net_sell_value_stable, 0);
     assert_eq!(state.curr_sell_value_stable, 0);
     assert_eq!(state.curr_sell_trade_count, 0);
