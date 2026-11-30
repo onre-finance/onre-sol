@@ -2,7 +2,7 @@
 //! `WhitelistEntry`, removing closes it.
 use crate::{
     constants::seeds::STATE,
-    model::{seeds::WHITELIST, OfferConfig, WhitelistEntry},
+    model::{seeds::WHITELIST, OfferAccess, OfferConfig, WhitelistEntry},
     state::State,
     OnreError,
 };
@@ -31,6 +31,10 @@ pub struct WhitelistEntryRemovedEvent {
 #[derive(Accounts)]
 #[instruction(user: Pubkey)]
 pub struct AddToWhitelist<'info> {
+    /// Only Whitelisted offers read entries; on any other offer one would do nothing.
+    #[account(
+        constraint = offer_config.access == OfferAccess::Whitelisted @ OnreError::OfferNotWhitelisted
+    )]
     pub offer_config: Box<Account<'info, OfferConfig>>,
 
     #[account(

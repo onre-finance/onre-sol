@@ -346,4 +346,6 @@ pub enum OnreError {
     ManagedTokenStillInUse,
     #[msg("Whitelisted offers require the user's whitelist entry")]
     NotWhitelisted,
+    #[msg("Only Whitelisted offers have a whitelist")]
+    OfferNotWhitelisted,
 }

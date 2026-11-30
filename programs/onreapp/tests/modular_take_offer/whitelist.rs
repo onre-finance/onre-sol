@@ -59,6 +59,41 @@ fn gross(direction: OfferDirection) -> u64 {
     }
 }
 
+/// Creates a Whitelisted offer with `source`'s Pricer, quoter, fee and custody.
+fn whitelisted_copy(f: &mut Fixture, source: Pubkey, instance_id: u64) -> Pubkey {
+    let config: OfferConfig = read(&f.svm, source);
+    let (token_in, token_out, _, _) = f.pair(config.direction);
+    let offer = offer_pda(token_in, token_out, instance_id);
+    let instruction = ix(
+        accounts::CreateOfferConfig {
+            token_in_mint: token_in,
+            token_out_mint: token_out,
+            managed_token: managed(f.mint),
+            asset_managed_registration: managed(f.asset),
+            pricer: config.pricer,
+            quoter: config.quoter,
+            prop_amm_state: None,
+            fee_config: config.fee_config,
+            proceeds_vault: config.proceeds_vault,
+            source_vault: config.source_vault(),
+            destination_vault: config.destination_vault(),
+            haircut_vault: config.haircut_vault(),
+            offer_config: offer,
+            state: find_state_pda().0,
+            boss: f.boss.pubkey(),
+            system_program: SYSTEM_PROGRAM_ID,
+        },
+        instruction::CreateOfferConfig {
+            instance_id,
+            access: OfferAccess::Whitelisted,
+            execution: OfferExecution::Instant,
+        },
+    );
+    let boss = f.boss.insecure_clone();
+    send_tx(&mut f.svm, &[instruction], &[&boss]).unwrap();
+    offer
+}
+
 /// A NAV offer behind approvals in `direction`, its reference execution for
 /// `f.user`, and a whitelisted twin with the same Pricer, quoter, fee and custody,
 /// selected as `f.offer`. Returns `(permissioned, whitelisted, reference)`.
@@ -86,37 +121,7 @@ fn whitelisted_twin(
     let reference_event = executed_event(&f.send(instruction).unwrap());
 
     // A whitelisted twin of that offer: same Pricer, quoter, fee and custody.
-    let config: OfferConfig = read(&f.svm, permissioned);
-    assert_eq!(config.direction, direction);
-    let (token_in, token_out, _, _) = f.pair(direction);
-    let offer = offer_pda(token_in, token_out, 9);
-    let instruction = ix(
-        accounts::CreateOfferConfig {
-            token_in_mint: token_in,
-            token_out_mint: token_out,
-            managed_token: managed(f.mint),
-            asset_managed_registration: managed(f.asset),
-            pricer: config.pricer,
-            quoter: config.quoter,
-            prop_amm_state: None,
-            fee_config: config.fee_config,
-            proceeds_vault: config.proceeds_vault,
-            source_vault: config.source_vault(),
-            destination_vault: config.destination_vault(),
-            haircut_vault: config.haircut_vault(),
-            offer_config: offer,
-            state: find_state_pda().0,
-            boss: f.boss.pubkey(),
-            system_program: SYSTEM_PROGRAM_ID,
-        },
-        instruction::CreateOfferConfig {
-            instance_id: 9,
-            access: OfferAccess::Whitelisted,
-            execution: OfferExecution::Instant,
-        },
-    );
-    let boss = f.boss.insecure_clone();
-    send_tx(&mut f.svm, &[instruction], &[&boss]).unwrap();
+    let offer = whitelisted_copy(f, permissioned, 9);
     f.offer = offer;
     (permissioned, offer, reference_event)
 }
@@ -154,10 +159,11 @@ fn whitelisted_offer_requires_the_users_whitelist_entry_and_charges_only_the_bas
     assert!(add(&mut f, offer, user, &stranger).is_err());
     assert!(f.svm.get_account(&own).is_none());
 
-    // Another user's entry, and this user's entry for another offer.
+    // Another user's entry, and this user's entry for another whitelisted offer.
+    let other_offer = whitelisted_copy(&mut f, permissioned, 10);
     add(&mut f, offer, boss.pubkey(), &boss).unwrap();
-    add(&mut f, permissioned, user, &boss).unwrap();
-    for other in [entry(offer, boss.pubkey()), entry(permissioned, user)] {
+    add(&mut f, other_offer, user, &boss).unwrap();
+    for other in [entry(offer, boss.pubkey()), entry(other_offer, user)] {
         let instruction = take(&f, Some(other));
         assert_denied(f.send_without_approval(instruction));
     }
@@ -386,4 +392,33 @@ fn a_whitelisted_offer_cannot_use_worker_execution() {
     assert!(f.svm.get_account(&offer_pda(f.asset, f.mint, 9)).is_none());
     let instruction = create(&f, 9, OfferExecution::Instant);
     send_tx(&mut f.svm, &[instruction], &[&boss]).unwrap();
+}
+
+#[test]
+fn only_whitelisted_offers_have_a_whitelist() {
+    let mut f = Fixture::new(false, false);
+    let boss = f.boss.insecure_clone();
+    let user = f.user.pubkey();
+    // The fixture's offer is Permissioned: an entry on it would never be read.
+    let permissioned = f.offer;
+    expect_error(
+        add(&mut f, permissioned, user, &boss),
+        OnreError::OfferNotWhitelisted,
+    );
+    assert!(f.svm.get_account(&entry(permissioned, user)).is_none());
+
+    f.create_route(
+        OfferDirection::AssetToManaged,
+        OfferMode::Permissionless,
+        QuoterKind::Nav,
+        false,
+    );
+    let permissionless = f.offer;
+    expect_error(
+        add(&mut f, permissionless, user, &boss),
+        OnreError::OfferNotWhitelisted,
+    );
+
+    let (_, whitelisted, _) = whitelisted_twin(&mut f, OfferDirection::AssetToManaged);
+    add(&mut f, whitelisted, user, &boss).unwrap();
 }
