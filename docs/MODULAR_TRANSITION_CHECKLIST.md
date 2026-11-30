@@ -19,7 +19,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 
 3. `register_managed_token` for ONyc. Keep minting **direct** (the program PDA stays mint authority), because the legacy instructions can only mint directly.
 4. `set_managed_token_mint_limits` to the **same** values as `State` `max_supply` / `max_mint_amount`.
-5. `create_pricer` (USD, instance 0) and `add_pricer_vector` with the **same** vector as the main offer (`base_price`, `apr`, `start_time`, `price_fix_duration`).
+5. `create_pricer` (USD, instance 0), then `sync_onyc_pricer_from_main_offer`. It copies the main offer's vectors unchanged, so the Pricer gives the same price and NAV adjustment. Before step 19 `add_pricer_vector` is rejected for this Pricer.
 6. `set_managed_token_supply_exclusions` with the same accounts as the legacy exclusion list. It writes the legacy cache too. From now on, change exclusions only through this instruction.
 7. Select ONyc's market stats: `set_managed_token_market_stats` with the legacy `["market_stats"]` singleton, or `initialize_managed_token_market_stats` for a per-mint account.
 8. `initialize_managed_token_buffer` for ONyc. It stays inactive until step 19. The switch creates the ONyc ATAs of its three vaults if they are missing.
@@ -45,7 +45,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 13. Test a small buy, sell and worker redemption (`create_fulfillment_request` → `fulfill_fulfillment_request`) on mainnet.
 14. Move your own frontend first, then each partner whenever they are ready. Old and new quote the same price, so nobody sees a gap.
 15. Until step 19, change both systems in the **same** transaction:
-    - prices: `add_offer_vector` on every legacy ONyc offer + `add_pricer_vector`;
+    - prices: `add_offer_vector` on every legacy ONyc offer + `sync_onyc_pricer_from_main_offer`, with the main offer changed before the copy;
     - fees: `update_offer_fee` / `update_offer_permissionless_fee` + `update_fee_config`;
     - caps: `configure_max_supply` / `configure_max_mint_amount` + `set_managed_token_mint_limits`;
     - exclusions: `set_managed_token_supply_exclusions` only.
