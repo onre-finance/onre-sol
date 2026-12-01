@@ -1,5 +1,11 @@
 //! Every boss call as a Squads proposal, on a mainnet snapshot with the Squads
 //! program that runs on mainnet and a copy of the production multisig.
+//!
+//! The Squads program and the multisig account are not committed. Fetch them, then
+//! run the ignored tests:
+//!
+//!   scripts/mainnet-fork/fetch-squads.sh
+//!   cargo test -p onreapp --test squads_proposals -- --ignored --nocapture
 mod common;
 #[path = "mainnet_fork/mod.rs"]
 mod fork;
@@ -13,6 +19,7 @@ use solana_sdk::{instruction::Instruction, pubkey::Pubkey, signer::Signer};
 use std::collections::BTreeMap;
 
 #[test]
+#[ignore = "needs the Squads fixtures: run scripts/mainnet-fork/fetch-squads.sh"]
 fn the_boss_on_mainnet_is_the_vault_of_this_multisig() {
     assert_eq!(boss_vault(), MAINNET_BOSS);
     let snapshot = Fork::new(Binary::Mainnet);
@@ -58,6 +65,7 @@ fn header() {
 }
 
 #[test]
+#[ignore = "needs the Squads fixtures: run scripts/mainnet-fork/fetch-squads.sh"]
 fn every_boss_instruction_goes_through_a_squads_proposal() {
     let mut labs: BTreeMap<Stage, World> = BTreeMap::new();
     let mut failures = Vec::new();
@@ -112,6 +120,7 @@ fn for_vault(world: &World, instructions: Vec<Instruction>) -> Vec<Instruction> 
 }
 
 #[test]
+#[ignore = "needs the Squads fixtures: run scripts/mainnet-fork/fetch-squads.sh"]
 fn the_checklist_transactions_go_through_squads() {
     header();
     let mut results: Vec<(&str, Proposal)> = Vec::new();
@@ -274,6 +283,7 @@ fn the_checklist_transactions_go_through_squads() {
 }
 
 #[test]
+#[ignore = "needs the Squads fixtures: run scripts/mainnet-fork/fetch-squads.sh"]
 fn supply_exclusions_fit_a_proposal_up_to_a_known_size() {
     // The exclusion list travels as accounts, 32 bytes each in the proposal. Find
     // how many fit one proposal, and one execution.
@@ -336,6 +346,7 @@ fn supply_exclusions_fit_a_proposal_up_to_a_known_size() {
 }
 
 #[test]
+#[ignore = "needs the Squads fixtures: run scripts/mainnet-fork/fetch-squads.sh"]
 fn the_vault_needs_sol_for_the_accounts_the_transition_creates() {
     // Every account the checklist creates is paid for by the boss, so by the vault.
     let mut world = World::at(Stage::Upgraded);
