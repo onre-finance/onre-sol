@@ -8,6 +8,8 @@
 
 pub mod legacy;
 pub mod modular;
+pub mod permissions;
+pub mod squads;
 pub use legacy::*;
 
 use crate::common::*;
@@ -368,6 +370,27 @@ impl Fork {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+        let table = self.lookup_table(addresses);
+        let mut all = vec![
+            solana_compute_budget_interface::ComputeBudgetInstruction::set_compute_unit_limit(
+                1_400_000,
+            ),
+        ];
+        all.extend_from_slice(instructions);
+        let message = VersionedMessage::V0(
+            v0::Message::try_compile(
+                &signers[0].pubkey(),
+                &all,
+                &[table],
+                self.svm.latest_blockhash(),
+            )
+            .unwrap(),
+        );
+        VersionedTransaction::try_new(message, signers).unwrap()
+    }
+
+    /// Creates an active address lookup table holding `addresses`.
+    pub fn lookup_table(&mut self, addresses: Vec<Pubkey>) -> AddressLookupTableAccount {
         let table = AddressLookupTableAccount {
             key: Pubkey::new_unique(),
             addresses,
@@ -392,22 +415,7 @@ impl Fork {
             )
             .unwrap();
         advance_slot(&mut self.svm);
-        let mut all = vec![
-            solana_compute_budget_interface::ComputeBudgetInstruction::set_compute_unit_limit(
-                1_400_000,
-            ),
-        ];
-        all.extend_from_slice(instructions);
-        let message = VersionedMessage::V0(
-            v0::Message::try_compile(
-                &signers[0].pubkey(),
-                &all,
-                &[table],
-                self.svm.latest_blockhash(),
-            )
-            .unwrap(),
-        );
-        VersionedTransaction::try_new(message, signers).unwrap()
+        table
     }
 
     /// Serialized size of the version-0 transaction for `instructions`.
