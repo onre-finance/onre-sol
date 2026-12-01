@@ -161,49 +161,12 @@ pub(super) fn consume<'info>(
     )
 }
 
-/// Deposit input into the exact configured destination. Buys call with the refill
-/// share of the net input, capped by the TVL refill deficit; sells call with the
-/// full net managed input instead of burning.
-pub(super) fn deposit_destination<'info>(
-    a: &Execution<'_, 'info>,
-    input: &InterfaceAccount<'info, TokenAccount>,
-    input_authority: &AccountInfo<'info>,
-    input_seeds: Option<&[&[&[u8]]]>,
-    amount: u64,
-) -> Result<()> {
-    deposit_input(
-        a,
-        a.custody.destination_vault.as_ref(),
-        a.custody.destination_token_in.as_ref(),
-        input,
-        input_authority,
-        input_seeds,
-        amount,
-    )
-}
-
-/// Deposit the retained haircut share of a Prop AMM sell into the offer's Haircut vault.
-pub(super) fn deposit_haircut<'info>(
-    a: &Execution<'_, 'info>,
-    input: &InterfaceAccount<'info, TokenAccount>,
-    input_authority: &AccountInfo<'info>,
-    input_seeds: Option<&[&[&[u8]]]>,
-    amount: u64,
-) -> Result<()> {
-    deposit_input(
-        a,
-        a.custody.haircut_vault.as_ref(),
-        a.custody.haircut_token_in.as_ref(),
-        input,
-        input_authority,
-        input_seeds,
-        amount,
-    )
-}
-
 /// Transfer input-mint tokens into a validated vault's canonical ATA, creating it at
-/// the user's expense on first use.
-fn deposit_input<'info>(
+/// the user's expense on first use. Buys deposit the refill share of the net input
+/// into the destination vault, capped by the TVL refill deficit; sells deposit the
+/// full net managed input there instead of burning, or the retained Prop AMM haircut
+/// into the Haircut vault.
+pub(super) fn deposit_input<'info>(
     a: &Execution<'_, 'info>,
     vault: Option<&UncheckedAccount<'info>>,
     token: Option<&UncheckedAccount<'info>>,

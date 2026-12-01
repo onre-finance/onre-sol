@@ -50,7 +50,7 @@ pub enum OfferDirection {
 /// be enabled and price the offer's managed mint. Its denomination is not checked:
 /// `PricingDenomination::Usd` is the only one; adding another needs that check.
 #[account]
-#[derive(InitSpace)]
+#[derive(InitSpace, PartialEq)]
 pub struct OfferConfig {
     pub token_in_mint: Pubkey,
     pub token_out_mint: Pubkey,

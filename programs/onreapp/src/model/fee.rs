@@ -6,7 +6,7 @@ use anchor_lang::prelude::*;
 /// has `token_decimals` decimals may use it, so e.g. USDC and USDG offers (both 6
 /// decimals) can share one fee policy with the same absolute minimum.
 #[account]
-#[derive(InitSpace)]
+#[derive(InitSpace, PartialEq)]
 pub struct FeeConfig {
     pub instance_id: u64,
     pub fee_vault: Pubkey,

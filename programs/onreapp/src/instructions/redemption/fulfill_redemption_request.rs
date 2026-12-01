@@ -24,7 +24,7 @@ use crate::utils::{
 use anchor_lang::{prelude::*, Accounts};
 use anchor_spl::{
     associated_token::AssociatedToken,
-    token_interface::{Mint, TokenAccount, TokenInterface},
+    token_interface::{Mint, TokenInterface},
 };
 
 /// Event emitted when a redemption request is fulfilled (fully or partially)
@@ -300,66 +300,164 @@ pub fn fulfill_redemption_request<'info>(
         system_program: ctx.accounts.system_program.to_account_info(),
         program_id: ctx.program_id,
     })?;
-    execute_fulfill_redemption_request(
-        ExecuteFulfillRedemptionRequestParams {
-            program_id: ctx.program_id,
-            state: &ctx.accounts.state,
-            offer: &offer,
-            redemption_offer_account: &ctx.accounts.redemption_offer,
-            redemption_offer: &mut redemption_offer,
-            redemption_request: &mut redemption_request,
-            vault_token_in_account: &vault_token_in_account,
-            vault_token_out_account: &vault_token_out_account,
-            token_in_mint: &mut token_in_mint,
-            token_in_program: &ctx.accounts.token_in_program,
-            token_out_mint: &token_out_mint,
-            token_out_program: &ctx.accounts.token_out_program,
-            user_token_out_account: &user_token_out_account,
-            token_in_destination_account: &offer_proceeds_token_in_account,
-            redemption_fee_token_in_account: &redemption_fee_token_in_account,
-            mint_authority: &ctx.accounts.mint_authority,
-            redemption_vault_authority: &ctx.accounts.redemption_vault_authority,
-            redemption_vault_authority_bump: ctx.bumps.redemption_vault_authority,
-            mint_authority_bump: ctx.bumps.mint_authority,
-            market_stats: &ctx.accounts.market_stats,
-            circulating_supply_excluded_balance: &ctx.accounts.circulating_supply_excluded_balance,
-            main_offer: &ctx.accounts.main_offer,
-            redeemer: &ctx.accounts.redeemer,
-            worker: &ctx.accounts.worker,
-            system_program: &ctx.accounts.system_program,
-            buffer_accounts: Some(&ctx.accounts.buffer_accounts),
-        },
-        amount,
-    )
-}
+    // Validate amount
+    require!(amount > 0, crate::OnreError::InvalidAmount);
 
-struct ExecuteFulfillRedemptionRequestParams<'a, 'info> {
-    program_id: &'a Pubkey,
-    state: &'a Account<'info, State>,
-    offer: &'a AccountLoader<'info, Offer>,
-    redemption_offer_account: &'a UncheckedAccount<'info>,
-    redemption_offer: &'a mut RedemptionOffer,
-    redemption_request: &'a mut Account<'info, RedemptionRequest>,
-    vault_token_in_account: &'a InterfaceAccount<'info, TokenAccount>,
-    vault_token_out_account: &'a InterfaceAccount<'info, TokenAccount>,
-    token_in_mint: &'a mut InterfaceAccount<'info, Mint>,
-    token_in_program: &'a Interface<'info, TokenInterface>,
-    token_out_mint: &'a InterfaceAccount<'info, Mint>,
-    token_out_program: &'a Interface<'info, TokenInterface>,
-    user_token_out_account: &'a InterfaceAccount<'info, TokenAccount>,
-    token_in_destination_account: &'a InterfaceAccount<'info, TokenAccount>,
-    redemption_fee_token_in_account: &'a InterfaceAccount<'info, TokenAccount>,
-    mint_authority: &'a UncheckedAccount<'info>,
-    redemption_vault_authority: &'a UncheckedAccount<'info>,
-    redemption_vault_authority_bump: u8,
-    mint_authority_bump: u8,
-    market_stats: &'a UncheckedAccount<'info>,
-    circulating_supply_excluded_balance: &'a UncheckedAccount<'info>,
-    main_offer: &'a UncheckedAccount<'info>,
-    redeemer: &'a UncheckedAccount<'info>,
-    worker: &'a Signer<'info>,
-    system_program: &'a Program<'info, System>,
-    buffer_accounts: Option<&'a BufferAccrualAccounts<'info>>,
+    let remaining = redemption_request
+        .amount
+        .checked_sub(redemption_request.fulfilled_amount)
+        .ok_or(crate::OnreError::ArithmeticUnderflow)?;
+
+    require!(
+        amount <= remaining,
+        crate::OnreError::AmountExceedsRemaining
+    );
+
+    let program_id = ctx.program_id;
+    let state = &ctx.accounts.state;
+    let mint_authority = ctx.accounts.mint_authority.to_account_info();
+    let buffer_accounts = &ctx.accounts.buffer_accounts;
+
+    // Use shared core processing logic for redemption
+    let offer = offer.load()?;
+    offer.require_enabled()?;
+    let result = process_redemption_core(
+        &offer,
+        amount,
+        &token_in_mint,
+        &token_out_mint,
+        redemption_offer.fee_basis_points,
+        0,
+    )?;
+    let should_refresh_market_stats = token_in_mint.key() == state.onyc_mint
+        && program_controls_mint(&token_in_mint, &mint_authority);
+    // Loaded exactly when the stats are refreshed, which accrual also requires.
+    let main_offer = if should_refresh_market_stats {
+        Some(load_main_offer(
+            program_id,
+            &ctx.accounts.main_offer.to_account_info(),
+            state,
+        )?)
+    } else {
+        None
+    };
+    // After the one-way ONyc BUFFER switch, legacy redemptions no longer accrue.
+    let buffer_is_initialized =
+        buffer_accounts.check_is_initialized(program_id)? && state.onyc_legacy_buffer_active();
+    let accrual = match main_offer.as_ref() {
+        Some(canonical_offer) if buffer_is_initialized => Some(accrue_buffer_from_accounts(
+            program_id,
+            state,
+            buffer_accounts,
+            canonical_offer,
+            &token_in_mint,
+            mint_authority.clone(),
+            ctx.bumps.mint_authority,
+            &ctx.accounts.token_in_program,
+        )?),
+        _ => None,
+    };
+
+    execute_redemption_operations(ExecuteRedemptionOpsParams {
+        token_in_program: &ctx.accounts.token_in_program,
+        token_out_program: &ctx.accounts.token_out_program,
+        token_in_mint: &token_in_mint,
+        token_in_net_amount: result.token_in_net_amount,
+        token_in_fee_amount: result.token_in_fee_amount,
+        vault_token_in_account: &vault_token_in_account,
+        token_in_destination_account: &offer_proceeds_token_in_account,
+        fee_destination_token_in_account: &redemption_fee_token_in_account,
+        redemption_vault_authority: &ctx.accounts.redemption_vault_authority.to_account_info(),
+        redemption_vault_authority_bump: ctx.bumps.redemption_vault_authority,
+        token_out_mint: &token_out_mint,
+        token_out_amount: result.token_out_amount,
+        vault_token_out_account: &vault_token_out_account,
+        user_token_out_account: &user_token_out_account,
+        mint_authority_pda: &mint_authority,
+    })?;
+
+    if let Some(accrual) = accrual {
+        let post_burn_supply = accrual
+            .post_accrual_supply
+            .checked_sub(result.token_in_net_amount)
+            .ok_or(crate::OnreError::MathOverflow)?;
+        store_buffer_post_supply(buffer_accounts, post_burn_supply, accrual.timestamp)?;
+    }
+
+    if let Some(main_offer) = main_offer.as_ref() {
+        token_in_mint.reload()?;
+        refresh_market_stats_pda(
+            main_offer,
+            &token_in_mint,
+            &ctx.accounts
+                .circulating_supply_excluded_balance
+                .to_account_info(),
+            &ctx.accounts.market_stats.to_account_info(),
+            &ctx.accounts.worker.to_account_info(),
+            &ctx.accounts.system_program.to_account_info(),
+            program_id,
+        )?;
+    }
+
+    // Update fulfilled amount on the request
+    let new_fulfilled_amount = redemption_request
+        .fulfilled_amount
+        .checked_add(amount)
+        .ok_or(crate::OnreError::ArithmeticOverflow)?;
+    redemption_request.fulfilled_amount = new_fulfilled_amount;
+
+    let is_fully_fulfilled = new_fulfilled_amount == redemption_request.amount;
+
+    // Update offer-level counters
+    redemption_offer.executed_redemptions = redemption_offer
+        .executed_redemptions
+        .checked_add(amount as u128)
+        .ok_or(crate::OnreError::ArithmeticOverflow)?;
+
+    redemption_offer.requested_redemptions = redemption_offer
+        .requested_redemptions
+        .checked_sub(amount as u128)
+        .ok_or(crate::OnreError::ArithmeticUnderflow)?;
+
+    msg!(
+        "Redemption request {}: fulfilled {} (net={}, fee={}), token_out={}, price={}, redeemer={}, total_fulfilled={}/{}, fully_fulfilled={}",
+        redemption_request.key(),
+        amount,
+        result.token_in_net_amount,
+        result.token_in_fee_amount,
+        result.token_out_amount,
+        result.price,
+        ctx.accounts.redeemer.key(),
+        new_fulfilled_amount,
+        redemption_request.amount,
+        is_fully_fulfilled,
+    );
+
+    emit!(RedemptionRequestFulfilledEvent {
+        redemption_request_pda: redemption_request.key(),
+        redemption_offer_pda: ctx.accounts.redemption_offer.key(),
+        redeemer: ctx.accounts.redeemer.key(),
+        token_in_net_amount: result.token_in_net_amount,
+        token_in_fee_amount: result.token_in_fee_amount,
+        token_out_amount: result.token_out_amount,
+        current_price: result.price,
+        fulfilled_amount: amount,
+        total_fulfilled_amount: new_fulfilled_amount,
+        is_fully_fulfilled,
+    });
+
+    store_pda_account(
+        &ctx.accounts.redemption_offer.to_account_info(),
+        &redemption_offer,
+    )?;
+    // Close the request account only when fully settled; rent goes to the worker.
+    if is_fully_fulfilled {
+        redemption_request.close(ctx.accounts.worker.to_account_info())?;
+    } else {
+        redemption_request.exit(program_id)?;
+    }
+
+    Ok(())
 }
 
 fn load_redemption_offer<'info>(
@@ -407,192 +505,4 @@ fn load_redemption_offer<'info>(
     redemption_offer.require_enabled()?;
 
     Ok(redemption_offer)
-}
-
-fn execute_fulfill_redemption_request(
-    mut params: ExecuteFulfillRedemptionRequestParams,
-    amount: u64,
-) -> Result<()> {
-    // Validate amount
-    require!(amount > 0, crate::OnreError::InvalidAmount);
-
-    let redemption_request = &params.redemption_request;
-    let remaining = redemption_request
-        .amount
-        .checked_sub(redemption_request.fulfilled_amount)
-        .ok_or(crate::OnreError::ArithmeticUnderflow)?;
-
-    require!(
-        amount <= remaining,
-        crate::OnreError::AmountExceedsRemaining
-    );
-
-    // Use shared core processing logic for redemption
-    let offer = params.offer.load()?;
-    offer.require_enabled()?;
-    let result = process_redemption_core(
-        &offer,
-        amount,
-        params.token_in_mint,
-        params.token_out_mint,
-        params.redemption_offer.fee_basis_points,
-        0,
-    )?;
-    let price = result.price;
-    let token_in_net_amount = result.token_in_net_amount;
-    let token_in_fee_amount = result.token_in_fee_amount;
-    let token_out_amount = result.token_out_amount;
-    let should_refresh_market_stats = params.token_in_mint.key() == params.state.onyc_mint
-        && program_controls_mint(
-            params.token_in_mint,
-            &params.mint_authority.to_account_info(),
-        );
-    let main_offer = if should_refresh_market_stats {
-        Some(load_main_offer(
-            params.program_id,
-            &params.main_offer.to_account_info(),
-            params.state,
-        )?)
-    } else {
-        None
-    };
-    let buffer_is_initialized = if let Some(accounts) = params.buffer_accounts {
-        // After the one-way ONyc BUFFER switch, legacy redemptions no longer accrue.
-        accounts.check_is_initialized(params.program_id)?
-            && params.state.onyc_legacy_buffer_active()
-    } else {
-        false
-    };
-    let accrual = if let Some(buffer_accounts) = params
-        .buffer_accounts
-        .filter(|_| should_refresh_market_stats && buffer_is_initialized)
-    {
-        let canonical_offer = main_offer
-            .as_ref()
-            .ok_or(crate::OnreError::InvalidMainOffer)?;
-        Some(accrue_buffer_from_accounts(
-            params.program_id,
-            params.state,
-            buffer_accounts,
-            canonical_offer,
-            params.token_in_mint,
-            params.mint_authority.to_account_info(),
-            params.mint_authority_bump,
-            params.token_in_program,
-        )?)
-    } else {
-        None
-    };
-
-    execute_redemption_operations(ExecuteRedemptionOpsParams {
-        token_in_program: params.token_in_program,
-        token_out_program: params.token_out_program,
-        token_in_mint: params.token_in_mint,
-        token_in_net_amount,
-        token_in_fee_amount,
-        vault_token_in_account: params.vault_token_in_account,
-        token_in_destination_account: params.token_in_destination_account,
-        fee_destination_token_in_account: params.redemption_fee_token_in_account,
-        redemption_vault_authority: &params.redemption_vault_authority.to_account_info(),
-        redemption_vault_authority_bump: params.redemption_vault_authority_bump,
-        token_out_mint: params.token_out_mint,
-        token_out_amount,
-        vault_token_out_account: params.vault_token_out_account,
-        user_token_out_account: params.user_token_out_account,
-        mint_authority_pda: &params.mint_authority.to_account_info(),
-    })?;
-
-    if let Some(accrual) = accrual {
-        let post_burn_supply = accrual
-            .post_accrual_supply
-            .checked_sub(token_in_net_amount)
-            .ok_or(crate::OnreError::MathOverflow)?;
-        store_buffer_post_supply(
-            params
-                .buffer_accounts
-                .expect("accrual implies buffer accounts"),
-            post_burn_supply,
-            accrual.timestamp,
-        )?;
-    }
-
-    if should_refresh_market_stats {
-        let main_offer = main_offer
-            .as_ref()
-            .ok_or(crate::OnreError::InvalidMainOffer)?;
-        params.token_in_mint.reload()?;
-        refresh_market_stats_pda(
-            main_offer,
-            params.token_in_mint,
-            &params.circulating_supply_excluded_balance.to_account_info(),
-            &params.market_stats.to_account_info(),
-            &params.worker.to_account_info(),
-            &params.system_program.to_account_info(),
-            params.program_id,
-        )?;
-    }
-
-    // Update fulfilled amount on the request
-    let new_fulfilled_amount = params
-        .redemption_request
-        .fulfilled_amount
-        .checked_add(amount)
-        .ok_or(crate::OnreError::ArithmeticOverflow)?;
-    params.redemption_request.fulfilled_amount = new_fulfilled_amount;
-
-    let is_fully_fulfilled = new_fulfilled_amount == params.redemption_request.amount;
-
-    // Update offer-level counters
-    let redemption_offer = &mut params.redemption_offer;
-    redemption_offer.executed_redemptions = redemption_offer
-        .executed_redemptions
-        .checked_add(amount as u128)
-        .ok_or(crate::OnreError::ArithmeticOverflow)?;
-
-    redemption_offer.requested_redemptions = redemption_offer
-        .requested_redemptions
-        .checked_sub(amount as u128)
-        .ok_or(crate::OnreError::ArithmeticUnderflow)?;
-
-    msg!(
-        "Redemption request {}: fulfilled {} (net={}, fee={}), token_out={}, price={}, redeemer={}, total_fulfilled={}/{}, fully_fulfilled={}",
-        params.redemption_request.key(),
-        amount,
-        token_in_net_amount,
-        token_in_fee_amount,
-        token_out_amount,
-        price,
-        params.redeemer.key(),
-        new_fulfilled_amount,
-        params.redemption_request.amount,
-        is_fully_fulfilled,
-    );
-
-    emit!(RedemptionRequestFulfilledEvent {
-        redemption_request_pda: params.redemption_request.key(),
-        redemption_offer_pda: params.redemption_offer_account.key(),
-        redeemer: params.redeemer.key(),
-        token_in_net_amount,
-        token_in_fee_amount,
-        token_out_amount,
-        current_price: price,
-        fulfilled_amount: amount,
-        total_fulfilled_amount: new_fulfilled_amount,
-        is_fully_fulfilled,
-    });
-
-    store_pda_account(
-        &params.redemption_offer_account.to_account_info(),
-        params.redemption_offer,
-    )?;
-    // Close the request account only when fully settled; rent goes to the worker.
-    if is_fully_fulfilled {
-        params
-            .redemption_request
-            .close(params.worker.to_account_info())?;
-    } else {
-        params.redemption_request.exit(params.program_id)?;
-    }
-
-    Ok(())
 }

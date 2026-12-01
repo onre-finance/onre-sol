@@ -4,6 +4,7 @@ use super::{
     settlement, validation, Execution, ExecutionAccounts, TakeOffer,
 };
 use crate::{
+    instructions::buffer::modular_accrual,
     instructions::market_info::{refresh_modular_market_stats, MarketValuation},
     model::{OfferAccess, OfferDirection, OfferExecution, QuoterKind},
     utils::ApprovalMessage,
@@ -151,9 +152,9 @@ pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
         }
 
         let (max_supply, max_mint) = e.config.managed_token.mint_limits();
-        let buffer_active = buffer::accrue_before_execution(
+        let buffer_active = modular_accrual::accrue(
             program_id,
-            &e,
+            &buffer::context(&e)?,
             authority_bump,
             now,
             max_supply,
@@ -193,7 +194,7 @@ pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
     a.reload_managed_mint()?;
     let e = a.execution()?;
     if buffer_active {
-        buffer::store_post_execution_supply(program_id, &e, now)?;
+        modular_accrual::store_post_supply(program_id, &buffer::context(&e)?, now)?;
     }
     refresh_market_stats(program_id, &e)?;
     let offer = &e.config.offer_config;

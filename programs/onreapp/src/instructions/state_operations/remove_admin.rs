@@ -1,4 +1,4 @@
-use crate::constants::{seeds, MAX_ADMINS};
+use crate::constants::seeds;
 use crate::state::State;
 use anchor_lang::prelude::*;
 
@@ -60,20 +60,17 @@ pub struct RemoveAdmin<'info> {
 pub fn remove_admin(ctx: Context<RemoveAdmin>, admin_to_remove: Pubkey) -> Result<()> {
     let state = &mut ctx.accounts.state;
 
-    // Find and remove the admin
-    for i in 0..MAX_ADMINS {
-        if state.admins[i] == admin_to_remove {
-            state.admins[i] = Pubkey::default();
+    let slot = state
+        .admins
+        .iter_mut()
+        .find(|admin| **admin == admin_to_remove)
+        .ok_or(crate::OnreError::AdminNotFound)?;
+    *slot = Pubkey::default();
 
-            emit!(AdminRemovedEvent {
-                admin: admin_to_remove,
-                boss: ctx.accounts.boss.key(),
-            });
+    emit!(AdminRemovedEvent {
+        admin: admin_to_remove,
+        boss: ctx.accounts.boss.key(),
+    });
 
-            return Ok(());
-        }
-    }
-
-    // If we get here, admin was not found
-    Err(crate::OnreError::AdminNotFound.into())
+    Ok(())
 }

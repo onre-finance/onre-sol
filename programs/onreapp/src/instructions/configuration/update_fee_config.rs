@@ -50,19 +50,10 @@ pub fn update_fee_config(
     require!(basis_points <= MAX_ALLOWED_FEE_BPS, OnreError::InvalidFee);
     let a = ctx.accounts;
     let previous = (**a.fee_config).clone();
-    let fee_vault = a.fee_vault.key();
-    require!(
-        (basis_points, minimum_fee_amount, fee_vault)
-            != (
-                previous.basis_points,
-                previous.minimum_fee_amount,
-                previous.fee_vault
-            ),
-        OnreError::NoChange
-    );
     a.fee_config.basis_points = basis_points;
     a.fee_config.minimum_fee_amount = minimum_fee_amount;
-    a.fee_config.fee_vault = fee_vault;
+    a.fee_config.fee_vault = a.fee_vault.key();
+    require!(**a.fee_config != previous, OnreError::NoChange);
     emit!(FeeConfigUpdatedEvent {
         boss: a.boss.key(),
         fee_config: a.fee_config.key(),

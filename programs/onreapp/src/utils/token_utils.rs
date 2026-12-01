@@ -457,19 +457,24 @@ pub fn execute_token_operations(params: ExecTokenOpsParams) -> Result<()> {
     let controls_token_in_mint =
         program_controls_mint(params.token_in_mint, params.mint_authority_pda);
 
-    if controls_token_in_mint {
-        require!(params.token_in_refill_amount == 0, OnreError::InvalidAmount);
-
-        // Transfer net amount to burn account
+    // Every token_in payment leaves the same source under the same authority.
+    let pay_in = |to, amount| {
         transfer_tokens(
             params.token_in_mint,
             params.token_in_program,
             params.token_in_source_account,
-            params.token_in_burn_account,
+            to,
             params.token_in_authority,
             params.token_in_source_signer_seeds,
-            params.token_in_net_amount,
-        )?;
+            amount,
+        )
+    };
+
+    if controls_token_in_mint {
+        require!(params.token_in_refill_amount == 0, OnreError::InvalidAmount);
+
+        // Transfer net amount to burn account
+        pay_in(params.token_in_burn_account, params.token_in_net_amount)?;
 
         // Burn only the net amount (fees are not burned)
         burn_tokens(
@@ -480,20 +485,6 @@ pub fn execute_token_operations(params: ExecTokenOpsParams) -> Result<()> {
             params.vault_authority_signer_seeds.unwrap(),
             params.token_in_net_amount,
         )?;
-
-        // Transfer fee amount to the configured fee vault
-        if params.token_in_fee_amount > 0 {
-            msg!("Transferring fee amount to fee vault");
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                params.token_in_fee_destination_account,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                params.token_in_fee_amount,
-            )?;
-        }
     } else {
         require!(
             params.token_in_refill_amount <= params.token_in_net_amount,
@@ -508,40 +499,23 @@ pub fn execute_token_operations(params: ExecTokenOpsParams) -> Result<()> {
             let refill_destination = params
                 .token_in_refill_destination_account
                 .ok_or(OnreError::InvalidVaultTokenInAccount)?;
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                refill_destination,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                params.token_in_refill_amount,
-            )?;
+            pay_in(refill_destination, params.token_in_refill_amount)?;
         }
 
         if proceeds_amount > 0 {
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                params.token_in_destination_account,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                proceeds_amount,
-            )?;
+            pay_in(params.token_in_destination_account, proceeds_amount)?;
         }
+    }
 
-        if params.token_in_fee_amount > 0 {
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                params.token_in_fee_destination_account,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                params.token_in_fee_amount,
-            )?;
+    // Transfer fee amount to the configured fee vault
+    if params.token_in_fee_amount > 0 {
+        if controls_token_in_mint {
+            msg!("Transferring fee amount to fee vault");
         }
+        pay_in(
+            params.token_in_fee_destination_account,
+            params.token_in_fee_amount,
+        )?;
     }
 
     // Step 2: Program distributes token_out

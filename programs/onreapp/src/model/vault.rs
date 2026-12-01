@@ -16,7 +16,7 @@ pub enum VaultKind {
 /// The target SPL custody representation is one ATA per (vault PDA, mint).
 /// Existing physical vaults are not moved or rebound by this model definition.
 #[account]
-#[derive(InitSpace)]
+#[derive(InitSpace, PartialEq)]
 pub struct VaultConfig {
     pub kind: VaultKind,
     pub instance_id: u64,

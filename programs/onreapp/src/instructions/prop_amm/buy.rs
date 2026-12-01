@@ -181,14 +181,6 @@ pub fn open_swap_buy<'info>(
         SwapSide::Buy,
     )?;
 
-    execute_open_swap_buy(ctx, token_in_amount, minimum_out)
-}
-
-fn execute_open_swap_buy<'info>(
-    ctx: Context<'info, OpenSwapBuy<'info>>,
-    token_in_amount: u64,
-    minimum_out: u64,
-) -> Result<()> {
     let offer = ctx.accounts.offer.load()?;
     offer.require_enabled()?;
     require!(

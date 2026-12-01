@@ -58,19 +58,7 @@ pub fn add_pricer_vector(ctx: Context<AddPricerVector>, vector: PricingVector) -
     let timestamp = Clock::get()?.unix_timestamp;
     let now = u64::try_from(timestamp).map_err(|_| OnreError::InvalidTimestamp)?;
     require!(vector.start_time >= now, OnreError::StartTimeInPast);
-    require!(
-        vector.base_time > 0 && vector.base_price > 0,
-        OnreError::ZeroValue
-    );
-    require!(
-        vector.base_time <= vector.start_time,
-        OnreError::InvalidTimeRange
-    );
-    require!(
-        vector.price_fix_duration > 0 && vector.price_fix_duration <= MAX_PRICE_FIX_DURATION,
-        OnreError::InvalidPriceFixDuration
-    );
-    require!(vector.apr <= MAX_PRICER_APR, OnreError::PricerAprTooHigh);
+    validate_vector_shape(&vector)?;
     let pricer_key = ctx.accounts.pricer.key();
     let pricer = &mut ctx.accounts.pricer;
     if let Some(latest) = pricer
@@ -108,5 +96,23 @@ pub fn add_pricer_vector(ctx: Context<AddPricerVector>, vector: PricingVector) -
         vector,
         timestamp,
     });
+    Ok(())
+}
+
+/// The limits every Pricer vector must meet, whatever its start time.
+pub(super) fn validate_vector_shape(vector: &PricingVector) -> Result<()> {
+    require!(
+        vector.base_time > 0 && vector.base_price > 0,
+        OnreError::ZeroValue
+    );
+    require!(
+        vector.base_time <= vector.start_time,
+        OnreError::InvalidTimeRange
+    );
+    require!(
+        vector.price_fix_duration > 0 && vector.price_fix_duration <= MAX_PRICE_FIX_DURATION,
+        OnreError::InvalidPriceFixDuration
+    );
+    require!(vector.apr <= MAX_PRICER_APR, OnreError::PricerAprTooHigh);
     Ok(())
 }

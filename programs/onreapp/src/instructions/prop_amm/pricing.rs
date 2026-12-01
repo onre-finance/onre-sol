@@ -7,45 +7,14 @@ use super::config::PropAmmPairState;
 use crate::utils::pricing::pricing_error;
 use onre_pricing::{hard_wall, sell, DampeningState};
 
-pub(crate) struct RedemptionOfferConfig {
-    pub fee_basis_points_prop_amm_sell: u16,
-    pub vault_target_bps: u16,
-}
-
 pub(crate) struct SellQuoteLiquidityContext {
     pub fee_basis_points_prop_amm_sell: u16,
     pub actual_liquidity: u64,
     pub hard_wall_reserve: u64,
 }
 
-pub(crate) fn redemption_offer_config(
-    program_id: &Pubkey,
-    redemption_offer_account: &UncheckedAccount,
-    offer_key: Pubkey,
-    token_in_mint: Pubkey,
-    token_out_mint: Pubkey,
-) -> Result<RedemptionOfferConfig> {
-    let Some(redemption_offer) = load_optional_checked_redemption_offer(
-        program_id,
-        redemption_offer_account,
-        offer_key,
-        token_in_mint,
-        token_out_mint,
-    )?
-    else {
-        return Ok(RedemptionOfferConfig {
-            fee_basis_points_prop_amm_sell: 0,
-            vault_target_bps: 0,
-        });
-    };
-    redemption_offer.require_enabled()?;
-
-    Ok(RedemptionOfferConfig {
-        fee_basis_points_prop_amm_sell: redemption_offer.fee_basis_points_prop_amm_sell,
-        vault_target_bps: redemption_offer.vault_target_bps,
-    })
-}
-
+/// Fee, vault balance and hard-wall reserve for a sell. Without a redemption offer
+/// there is no fee and no target, and the whole balance backs the curve.
 pub(crate) fn sell_quote_liquidity_context(
     program_id: &Pubkey,
     redemption_offer_account: &UncheckedAccount,
@@ -57,22 +26,39 @@ pub(crate) fn sell_quote_liquidity_context(
     token_out_decimals: u8,
     onyc_decimals: u8,
 ) -> Result<SellQuoteLiquidityContext> {
-    let redemption_config = redemption_offer_config(
-        program_id,
-        redemption_offer_account,
-        offer_key,
-        token_in_mint,
-        token_out_mint,
-    )?;
-    let hard_wall_reserve = resolve_hard_wall_reserve(
-        market_stats_account,
-        actual_liquidity,
-        redemption_config.vault_target_bps,
-        token_out_decimals,
-        onyc_decimals,
-    )?;
+    let (fee_basis_points_prop_amm_sell, vault_target_bps) =
+        match load_optional_checked_redemption_offer(
+            program_id,
+            redemption_offer_account,
+            offer_key,
+            token_in_mint,
+            token_out_mint,
+        )? {
+            Some(redemption_offer) => {
+                redemption_offer.require_enabled()?;
+                (
+                    redemption_offer.fee_basis_points_prop_amm_sell,
+                    redemption_offer.vault_target_bps,
+                )
+            }
+            None => (0, 0),
+        };
+    let hard_wall_reserve = if vault_target_bps == 0 {
+        actual_liquidity
+    } else {
+        // The sell curve cannot use liquidity that is not actually in the redemption
+        // vault. If operators configure a target below the vault's current balance,
+        // surplus balance is ignored for pricing by taking min(actual, TVL target).
+        let market_stats = read_market_stats_account(&market_stats_account.to_account_info())?;
+        actual_liquidity.min(hard_wall_reserve_from_tvl(
+            market_stats.tvl,
+            vault_target_bps,
+            token_out_decimals,
+            onyc_decimals,
+        )?)
+    };
     Ok(SellQuoteLiquidityContext {
-        fee_basis_points_prop_amm_sell: redemption_config.fee_basis_points_prop_amm_sell,
+        fee_basis_points_prop_amm_sell,
         actual_liquidity,
         hard_wall_reserve,
     })
@@ -89,30 +75,6 @@ pub(crate) fn validate_market_stats_pda(
         crate::OnreError::InvalidMarketStatsPda
     );
     Ok(())
-}
-
-pub(crate) fn resolve_hard_wall_reserve(
-    market_stats_account: &UncheckedAccount,
-    actual_liquidity: u64,
-    vault_target_bps: u16,
-    token_out_decimals: u8,
-    onyc_decimals: u8,
-) -> Result<u64> {
-    if vault_target_bps == 0 {
-        return Ok(actual_liquidity);
-    }
-
-    // The sell curve cannot use liquidity that is not actually in the redemption
-    // vault. If operators configure a target below the vault's current balance,
-    // surplus balance is ignored for pricing by taking min(actual, TVL target).
-    let market_stats = read_market_stats_account(&market_stats_account.to_account_info())?;
-    let target_reserve = hard_wall_reserve_from_tvl(
-        market_stats.tvl,
-        vault_target_bps,
-        token_out_decimals,
-        onyc_decimals,
-    )?;
-    Ok(actual_liquidity.min(target_reserve))
 }
 
 pub(crate) fn apply_hard_wall_liquidity_factor(
@@ -292,22 +254,6 @@ pub fn dynamic_wall_position(
         wall_sensitivity_scaled,
     )
     .map_err(|error| pricing_error(error, crate::OnreError::MathOverflow))
-}
-
-pub fn dynamic_wall_liquidity(
-    current_sell_value_stable: u64,
-    actual_liquidity: u64,
-    hard_wall_reserve: u64,
-    prop_amm_pair_state: &PropAmmPairState,
-) -> Result<u64> {
-    let now = Clock::get()?.unix_timestamp;
-    dynamic_wall_liquidity_at_time(
-        current_sell_value_stable,
-        actual_liquidity,
-        hard_wall_reserve,
-        prop_amm_pair_state,
-        now,
-    )
 }
 
 pub fn dynamic_wall_liquidity_at_time(
