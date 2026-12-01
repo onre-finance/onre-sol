@@ -162,19 +162,6 @@ pub struct TakeOfferPermissionlessV2<'info> {
     pub main_offer: UncheckedAccount<'info>,
 }
 
-pub(crate) struct PermissionlessMarketStatsRefresh<'a, 'info> {
-    pub market_stats: &'a UncheckedAccount<'info>,
-    pub circulating_supply_excluded_balance: &'a UncheckedAccount<'info>,
-    pub main_offer_account: &'a UncheckedAccount<'info>,
-}
-
-pub(crate) struct PermissionlessRedemptionVaultRefill<'a, 'info> {
-    pub redemption_offer: &'a UncheckedAccount<'info>,
-    pub redemption_vault_authority: &'a UncheckedAccount<'info>,
-    pub redemption_vault_token_in_account: &'a UncheckedAccount<'info>,
-    pub associated_token_program: &'a Program<'info, AssociatedToken>,
-}
-
 /// Executes a permissionless offer through intermediary accounts, routing fees
 /// and proceeds to configured vaults and applying refill and ONyc BUFFER accrual.
 #[inline(never)]
@@ -182,7 +169,7 @@ pub fn take_offer_permissionless_v2<'info>(
     ctx: Context<'info, TakeOfferPermissionlessV2<'info>>,
     token_in_amount: u64,
 ) -> Result<()> {
-    let offer_proceeds_token_in_account = get_or_create_configurable_vault_token_account::<
+    let token_in_destination_account = get_or_create_configurable_vault_token_account::<
         { ConfigurableVaultKind::OfferProceeds.as_u8() },
     >(ConfigurableVaultTokenAccountParams {
         vault: &ctx.accounts.offer_proceeds_vault,
@@ -221,7 +208,7 @@ pub fn take_offer_permissionless_v2<'info>(
         token_program_id: ctx.accounts.token_out_program.key(),
         invalid_account_error: crate::OnreError::InvalidUserTokenOutAccount,
     })?;
-    let permissionless_offer_fee_token_in_account = get_or_create_configurable_vault_token_account::<
+    let offer_fee_token_in_account = get_or_create_configurable_vault_token_account::<
         { ConfigurableVaultKind::PermissionlessOfferFee.as_u8() },
     >(ConfigurableVaultTokenAccountParams {
         vault: &ctx.accounts.permissionless_offer_fee_vault,
@@ -233,76 +220,33 @@ pub fn take_offer_permissionless_v2<'info>(
         system_program: ctx.accounts.system_program.to_account_info(),
         program_id: ctx.program_id,
     })?;
-    let fee_basis_points_permissionless = {
-        let offer = ctx.accounts.offer.load()?;
-        offer.permissionless_fee_basis_points()
-    };
-    execute_take_offer_permissionless(
-        ctx.program_id,
-        &ctx.accounts.offer,
-        &ctx.accounts.state,
-        &ctx.accounts.user,
-        &ctx.accounts.token_in_mint,
-        &mut ctx.accounts.token_out_mint,
-        token_in_amount,
-        &ctx.accounts.token_in_program,
-        &ctx.accounts.user_token_in_account,
-        &permissionless_token_in_account,
-        &ctx.accounts.permissionless_authority,
-        &offer_proceeds_token_in_account,
-        &permissionless_offer_fee_token_in_account,
-        &ctx.accounts.vault_token_in_account,
-        &ctx.accounts.vault_authority,
-        &ctx.accounts.token_out_program,
-        &ctx.accounts.vault_token_out_account,
-        &permissionless_token_out_account,
-        &user_token_out_account,
-        &ctx.accounts.mint_authority,
-        Some(fee_basis_points_permissionless),
-        Some(&ctx.accounts.buffer_accounts),
-        Some(PermissionlessMarketStatsRefresh {
-            market_stats: &ctx.accounts.market_stats,
-            circulating_supply_excluded_balance: &ctx.accounts.circulating_supply_excluded_balance,
-            main_offer_account: &ctx.accounts.main_offer,
-        }),
-        Some(PermissionlessRedemptionVaultRefill {
-            redemption_offer: &ctx.accounts.redemption_offer,
-            redemption_vault_authority: &ctx.accounts.redemption_vault_authority,
-            redemption_vault_token_in_account: &ctx.accounts.redemption_vault_token_in_account,
-            associated_token_program: &ctx.accounts.associated_token_program,
-        }),
-        &ctx.accounts.system_program,
-    )
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_take_offer_permissionless<'info>(
-    program_id: &Pubkey,
-    offer_account: &AccountLoader<'info, Offer>,
-    state: &Account<'info, State>,
-    user: &Signer<'info>,
-    token_in_mint: &InterfaceAccount<'info, Mint>,
-    token_out_mint: &mut InterfaceAccount<'info, Mint>,
-    token_in_amount: u64,
-    token_in_program: &Interface<'info, TokenInterface>,
-    user_token_in_account: &InterfaceAccount<'info, TokenAccount>,
-    permissionless_token_in_account: &InterfaceAccount<'info, TokenAccount>,
-    permissionless_authority: &UncheckedAccount<'info>,
-    token_in_destination_account: &InterfaceAccount<'info, TokenAccount>,
-    offer_fee_token_in_account: &InterfaceAccount<'info, TokenAccount>,
-    vault_token_in_account: &InterfaceAccount<'info, TokenAccount>,
-    vault_authority: &UncheckedAccount<'info>,
-    token_out_program: &Interface<'info, TokenInterface>,
-    vault_token_out_account: &InterfaceAccount<'info, TokenAccount>,
-    permissionless_token_out_account: &InterfaceAccount<'info, TokenAccount>,
-    user_token_out_account: &InterfaceAccount<'info, TokenAccount>,
-    mint_authority: &UncheckedAccount<'info>,
-    fee_basis_points_override: Option<u16>,
-    buffer_accounts: Option<&BufferAccrualAccounts<'info>>,
-    market_stats_refresh: Option<PermissionlessMarketStatsRefresh<'_, 'info>>,
-    redemption_vault_refill: Option<PermissionlessRedemptionVaultRefill<'info, 'info>>,
-    system_program: &Program<'info, System>,
-) -> Result<()> {
+    let program_id = ctx.program_id;
+    let TakeOfferPermissionlessV2 {
+        offer: offer_account,
+        state,
+        user,
+        token_in_mint,
+        token_out_mint,
+        token_in_program,
+        token_out_program,
+        user_token_in_account,
+        vault_token_in_account,
+        vault_token_out_account,
+        vault_authority,
+        permissionless_authority,
+        mint_authority,
+        buffer_accounts,
+        market_stats,
+        circulating_supply_excluded_balance,
+        main_offer: main_offer_account,
+        redemption_offer,
+        redemption_vault_authority,
+        redemption_vault_token_in_account,
+        associated_token_program,
+        system_program,
+        ..
+    } = ctx.accounts;
     let (va, va_bump) = Pubkey::find_program_address(&[seeds::OFFER_VAULT_AUTHORITY], program_id);
     require_keys_eq!(va, vault_authority.key());
     let (pa, pa_bump) =
@@ -325,44 +269,29 @@ pub(crate) fn execute_take_offer_permissionless<'info>(
         token_in_amount,
         token_in_mint,
         token_out_mint,
-        fee_basis_points_override.unwrap_or(offer.fee_basis_points),
+        offer.permissionless_fee_basis_points(),
     )?;
-    let buffer_is_initialized = if let Some(accounts) = buffer_accounts {
-        // After the one-way ONyc BUFFER switch, legacy trades no longer accrue.
-        accounts.check_is_initialized(program_id)? && state.onyc_legacy_buffer_active()
-    } else {
-        false
-    };
-    let should_accrue = buffer_accounts
-        .map(|_| {
-            should_accrue_onyc_mint(
-                state,
-                token_out_mint,
-                buffer_is_initialized,
-                &mint_authority.to_account_info(),
-            )
-        })
-        .unwrap_or(false);
+    // After the one-way ONyc BUFFER switch, legacy trades no longer accrue.
+    let buffer_is_initialized =
+        buffer_accounts.check_is_initialized(program_id)? && state.onyc_legacy_buffer_active();
+    let should_accrue = should_accrue_onyc_mint(
+        state,
+        token_out_mint,
+        buffer_is_initialized,
+        &mint_authority.to_account_info(),
+    );
+    // Loaded exactly when the output is ONyc, which accrual also requires.
     let main_offer = if is_onyc_token_out_mint(state, token_out_mint) {
-        market_stats_refresh
-            .as_ref()
-            .map(|refresh| {
-                load_main_offer(
-                    program_id,
-                    &refresh.main_offer_account.to_account_info(),
-                    state,
-                )
-            })
-            .transpose()?
+        Some(load_main_offer(
+            program_id,
+            &main_offer_account.to_account_info(),
+            state,
+        )?)
     } else {
         None
     };
-    let accrual = if should_accrue {
-        let buffer_accounts = buffer_accounts.expect("checked above");
-        let canonical_offer = main_offer
-            .as_ref()
-            .ok_or(crate::OnreError::InvalidMainOffer)?;
-        Some(accrue_buffer_from_accounts(
+    let accrual = match main_offer.as_ref() {
+        Some(canonical_offer) if should_accrue => Some(accrue_buffer_from_accounts(
             program_id,
             state,
             buffer_accounts,
@@ -371,56 +300,47 @@ pub(crate) fn execute_take_offer_permissionless<'info>(
             mint_authority.to_account_info(),
             ma_bump,
             token_out_program,
-        )?)
-    } else {
-        None
+        )?),
+        _ => None,
     };
 
     if accrual.is_some() {
         token_out_mint.reload()?;
     }
 
-    let redemption_vault_token_in_account = if let Some(refill) = redemption_vault_refill.as_ref() {
-        let target_bps = load_redemption_offer_vault_target_bps_for_offer(
-            program_id,
-            refill.redemption_offer,
-            offer_account.key(),
-            token_in_mint.key(),
-            token_out_mint.key(),
-        )?
-        .unwrap_or(0);
-        if target_bps > 0
-            && !program_controls_mint(token_in_mint, &mint_authority.to_account_info())
-        {
-            let account = get_or_create_associated_token_account(EnsureAtaParams {
-                ata_account: refill.redemption_vault_token_in_account,
-                payer: user.to_account_info(),
-                authority_account: refill.redemption_vault_authority.to_account_info(),
-                mint_account: token_in_mint.to_account_info(),
-                token_program: token_in_program.to_account_info(),
-                associated_token_program: refill.associated_token_program.to_account_info(),
-                system_program: system_program.to_account_info(),
-                authority: refill.redemption_vault_authority.key(),
-                mint: token_in_mint.key(),
-                token_program_id: token_in_program.key(),
-                invalid_account_error: crate::OnreError::InvalidVaultTokenInAccount,
-            })?;
-            let refill_amount = if let Some(refresh) = market_stats_refresh.as_ref() {
-                calculate_redemption_vault_refill_amount(
-                    &refresh.market_stats.to_account_info(),
-                    target_bps,
-                    token_in_mint,
-                    token_out_mint,
-                    account.amount,
-                    result.token_in_net_amount,
-                )
-            } else {
-                0
-            };
-            Some((account, refill_amount))
-        } else {
-            None
-        }
+    let target_bps = load_redemption_offer_vault_target_bps_for_offer(
+        program_id,
+        redemption_offer,
+        offer_account.key(),
+        token_in_mint.key(),
+        token_out_mint.key(),
+    )?
+    .unwrap_or(0);
+    let refill = if target_bps > 0
+        && !program_controls_mint(token_in_mint, &mint_authority.to_account_info())
+    {
+        let account = get_or_create_associated_token_account(EnsureAtaParams {
+            ata_account: redemption_vault_token_in_account,
+            payer: user.to_account_info(),
+            authority_account: redemption_vault_authority.to_account_info(),
+            mint_account: token_in_mint.to_account_info(),
+            token_program: token_in_program.to_account_info(),
+            associated_token_program: associated_token_program.to_account_info(),
+            system_program: system_program.to_account_info(),
+            authority: redemption_vault_authority.key(),
+            mint: token_in_mint.key(),
+            token_program_id: token_in_program.key(),
+            invalid_account_error: crate::OnreError::InvalidVaultTokenInAccount,
+        })?;
+        let refill_amount = calculate_redemption_vault_refill_amount(
+            &market_stats.to_account_info(),
+            target_bps,
+            token_in_mint,
+            token_out_mint,
+            account.amount,
+            result.token_in_net_amount,
+        );
+        Some((account, refill_amount))
     } else {
         None
     };
@@ -429,7 +349,7 @@ pub(crate) fn execute_take_offer_permissionless<'info>(
         token_in_mint,
         token_in_program,
         user_token_in_account,
-        permissionless_token_in_account,
+        &permissionless_token_in_account,
         user,
         None,
         token_in_amount,
@@ -444,16 +364,11 @@ pub(crate) fn execute_take_offer_permissionless<'info>(
         token_in_authority: &permissionless_authority.to_account_info(),
         token_in_source_signer_seeds: Some(&[&[seeds::PERMISSIONLESS_AUTHORITY, &[pa_bump]]]),
         vault_authority_signer_seeds: Some(&[&[seeds::OFFER_VAULT_AUTHORITY, &[va_bump]]]),
-        token_in_source_account: permissionless_token_in_account,
-        token_in_destination_account,
-        token_in_refill_destination_account: redemption_vault_token_in_account
-            .as_ref()
-            .map(|(account, _)| account),
-        token_in_refill_amount: redemption_vault_token_in_account
-            .as_ref()
-            .map(|(_, amount)| *amount)
-            .unwrap_or(0),
-        token_in_fee_destination_account: offer_fee_token_in_account,
+        token_in_source_account: &permissionless_token_in_account,
+        token_in_destination_account: &token_in_destination_account,
+        token_in_refill_destination_account: refill.as_ref().map(|(account, _)| account),
+        token_in_refill_amount: refill.as_ref().map_or(0, |(_, amount)| *amount),
+        token_in_fee_destination_account: &offer_fee_token_in_account,
         token_in_burn_account: vault_token_in_account,
         token_in_burn_authority: &vault_authority.to_account_info(),
         token_out_program,
@@ -461,7 +376,7 @@ pub(crate) fn execute_take_offer_permissionless<'info>(
         token_out_amount: result.token_out_amount,
         token_out_authority: &vault_authority.to_account_info(),
         token_out_source_account: vault_token_out_account,
-        token_out_destination_account: permissionless_token_out_account,
+        token_out_destination_account: &permissionless_token_out_account,
         mint_authority_pda: &mint_authority.to_account_info(),
         mint_authority_bump: &[ma_bump],
         token_out_max_supply: state.max_supply,
@@ -471,8 +386,8 @@ pub(crate) fn execute_take_offer_permissionless<'info>(
     transfer_tokens(
         token_out_mint,
         token_out_program,
-        permissionless_token_out_account,
-        user_token_out_account,
+        &permissionless_token_out_account,
+        &user_token_out_account,
         &permissionless_authority.to_account_info(),
         Some(&[&[seeds::PERMISSIONLESS_AUTHORITY, &[pa_bump]]]),
         result.token_out_amount,
@@ -483,42 +398,31 @@ pub(crate) fn execute_take_offer_permissionless<'info>(
             .post_accrual_supply
             .checked_add(result.token_out_amount)
             .ok_or(crate::OnreError::OverflowError)?;
-        store_buffer_post_supply(
-            buffer_accounts.expect("accrual implies buffer accounts"),
-            post_offer_supply,
-            accrual.timestamp,
-        )?;
+        store_buffer_post_supply(buffer_accounts, post_offer_supply, accrual.timestamp)?;
     }
 
-    if is_onyc_token_out_mint(state, token_out_mint) {
-        if let Some(refresh) = market_stats_refresh.as_ref() {
-            let main_offer = main_offer
-                .as_ref()
-                .ok_or(crate::OnreError::InvalidMainOffer)?;
-            let (market_stats_pda, _) =
-                Pubkey::find_program_address(&[seeds::MARKET_STATS], program_id);
-            require_keys_eq!(
-                market_stats_pda,
-                refresh.market_stats.key(),
-                crate::OnreError::InvalidMarketStatsPda
-            );
-            require!(
-                refresh.market_stats.is_writable,
-                crate::OnreError::MarketStatsNotWritable
-            );
-            token_out_mint.reload()?;
-            refresh_market_stats_pda(
-                main_offer,
-                token_out_mint,
-                &refresh
-                    .circulating_supply_excluded_balance
-                    .to_account_info(),
-                &refresh.market_stats.to_account_info(),
-                &user.to_account_info(),
-                &system_program.to_account_info(),
-                program_id,
-            )?;
-        }
+    if let Some(main_offer) = main_offer.as_ref() {
+        let (market_stats_pda, _) =
+            Pubkey::find_program_address(&[seeds::MARKET_STATS], program_id);
+        require_keys_eq!(
+            market_stats_pda,
+            market_stats.key(),
+            crate::OnreError::InvalidMarketStatsPda
+        );
+        require!(
+            market_stats.is_writable,
+            crate::OnreError::MarketStatsNotWritable
+        );
+        token_out_mint.reload()?;
+        refresh_market_stats_pda(
+            main_offer,
+            token_out_mint,
+            &circulating_supply_excluded_balance.to_account_info(),
+            &market_stats.to_account_info(),
+            &user.to_account_info(),
+            &system_program.to_account_info(),
+            program_id,
+        )?;
     }
 
     msg!(

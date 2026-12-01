@@ -1,13 +1,10 @@
 use crate::constants::MAX_BASIS_POINTS;
 use crate::instructions::market_info::read_market_stats_account;
 use crate::instructions::redemption::load_optional_checked_redemption_offer;
-use crate::instructions::{Offer, OfferVector};
+use crate::instructions::Offer;
 use crate::model::PricingVector;
 use crate::state::State;
-use crate::utils::approver::approver_utils;
-use crate::utils::{
-    calculate_fees, calculate_token_out_amount, pricing, program_controls_mint, ApprovalMessage,
-};
+use crate::utils::{calculate_fees, calculate_token_out_amount, pricing, program_controls_mint};
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::Mint;
 
@@ -26,55 +23,6 @@ pub struct OfferProcessResult {
     pub token_in_fee_amount: u64,
     /// Calculated amount of token_out to be provided to the user
     pub token_out_amount: u64,
-}
-
-/// Verifies approval requirements for offer operations
-///
-/// Checks if the offer requires approval and validates the provided approval message
-/// using cryptographic signature verification against one of the two trusted authorities.
-///
-/// # Arguments
-/// * `offer` - The offer to check for approval requirement
-/// * `approval_message` - Optional approval message from the user
-/// * `program_id` - The program ID for verification context
-/// * `user_pubkey` - The user's public key
-/// * `approver1` - The first trusted authority's public key for verification
-/// * `approver2` - The second trusted authority's public key for verification
-/// * `instructions_sysvar` - The instructions sysvar account for signature verification
-///
-/// # Returns
-/// * `Ok(())` - If approval is not needed or verification succeeds with either approver
-/// * `Err(crate::OnreError::ApprovalRequired)` - If approval is required but not provided
-/// * `Err(_)` - If approval verification fails with both approvers
-pub fn verify_offer_approval(
-    offer: &Offer,
-    approval_message: &Option<ApprovalMessage>,
-    program_id: &Pubkey,
-    user_pubkey: &Pubkey,
-    approver1: &Pubkey,
-    approver2: &Pubkey,
-    instructions_sysvar: &UncheckedAccount,
-) -> Result<()> {
-    if offer.needs_approval() {
-        match approval_message {
-            Some(msg) => {
-                msg!(
-                    "Offer requires approval, verifying message {}",
-                    msg.expiry_unix
-                );
-                approver_utils::verify_approval_message_generic(
-                    program_id,
-                    user_pubkey,
-                    approver1,
-                    approver2,
-                    instructions_sysvar,
-                    msg,
-                )?;
-            }
-            None => return Err(error!(crate::OnreError::ApprovalRequired)),
-        }
-    }
-    Ok(())
 }
 
 /// Core processing logic for offer execution calculations
@@ -225,55 +173,6 @@ pub(crate) fn calculate_redemption_vault_refill_amount(
     }
 }
 
-/// Finds the currently active pricing vector at a specific time
-///
-/// Searches through the offer's pricing vectors to find the one that should be
-/// active at the given time. Returns the vector with the latest start_time that
-/// is still before or equal to the specified time.
-///
-/// # Arguments
-/// * `offer` - The offer containing pricing vectors to search
-/// * `time` - Unix timestamp to check for active vector
-///
-/// # Returns
-/// * `Ok(OfferVector)` - The active pricing vector at the specified time
-/// * `Err(crate::OnreError::NoActiveVector)` - If no vector is active at that time
-pub fn find_active_vector_at(offer: &Offer, time: u64) -> Result<OfferVector> {
-    pricing::find_active_vector_at(offer.vectors.iter().map(PricingVector::from), time)
-        .map(OfferVector::from)
-}
-
-/// Calculates discrete interval pricing with fixed price windows
-///
-/// Implements discrete interval pricing where prices are fixed within specific
-/// time windows and snap to the end of the current interval. This creates
-/// step-function price behavior rather than continuous growth.
-///
-/// Formula:
-///   interval = floor((current_time - base_time) / price_fix_duration)
-///   effective_time = (interval + 1) * price_fix_duration
-///   price = calculate_vector_price(apr, base_price, effective_time)
-///
-/// # Arguments
-/// * `apr` - Annual Percentage Rate scaled by 1_000_000
-/// * `base_price` - Starting price with scale=9
-/// * `base_time` - Unix timestamp when pricing vector starts
-/// * `price_fix_duration` - Duration of each discrete price interval in seconds
-///
-/// # Returns
-/// * `Ok(u64)` - Current price at the discrete interval
-/// * `Err(_)` - If calculation fails or time is before base_time
-pub fn calculate_current_step_price(
-    apr: u64,
-    base_price: u64,
-    base_time: u64,
-    price_fix_duration: u64,
-) -> Result<u64> {
-    let current_time = Clock::get()?.unix_timestamp as u64;
-
-    calculate_step_price_at(apr, base_price, base_time, price_fix_duration, current_time)
-}
-
 /// Finds the array index of a pricing vector by its start time
 ///
 /// Searches through the offer's pricing vector array to find the index
@@ -297,6 +196,7 @@ pub fn find_vector_index_by_start_time(offer: &Offer, start_time: u64) -> Option
 mod tests {
     use super::*;
     use crate::constants::MAX_BASIS_POINTS;
+    use crate::instructions::OfferVector;
 
     fn offer_for_test(
         token_in_mint: Pubkey,

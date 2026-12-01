@@ -95,25 +95,12 @@ pub fn update_redemption_offer_fee(
     ctx: Context<UpdateRedemptionOfferFee>,
     new_fee_basis_points: u16,
 ) -> Result<()> {
-    // Validate fee is within valid range (0-1000 basis points = 0-10%)
-    require!(
-        new_fee_basis_points <= MAX_ALLOWED_FEE_BPS,
-        crate::OnreError::InvalidFee
-    );
-
-    let redemption_offer = &mut ctx.accounts.redemption_offer;
-
-    // Validate this is not a no-op (setting the same fee)
-    require!(
-        new_fee_basis_points != redemption_offer.fee_basis_points,
-        crate::OnreError::NoChange
-    );
-
-    // Store old fee for event
-    let old_fee_basis_points = redemption_offer.fee_basis_points;
-
-    // Update the fee
-    redemption_offer.fee_basis_points = new_fee_basis_points;
+    let old_fee_basis_points = replace_bps(
+        &mut ctx.accounts.redemption_offer.fee_basis_points,
+        new_fee_basis_points,
+        MAX_ALLOWED_FEE_BPS,
+        crate::OnreError::InvalidFee,
+    )?;
 
     msg!(
         "Redemption offer fee updated for offer: {}, old fee: {}, new fee: {}",
@@ -136,19 +123,12 @@ pub fn update_redemption_offer_prop_amm_sell_fee(
     ctx: Context<UpdateRedemptionOfferFee>,
     new_fee_basis_points_prop_amm_sell: u16,
 ) -> Result<()> {
-    require!(
-        new_fee_basis_points_prop_amm_sell <= MAX_ALLOWED_FEE_BPS,
-        crate::OnreError::InvalidFee
-    );
-
-    let redemption_offer = &mut ctx.accounts.redemption_offer;
-    require!(
-        new_fee_basis_points_prop_amm_sell != redemption_offer.fee_basis_points_prop_amm_sell,
-        crate::OnreError::NoChange
-    );
-
-    let old_fee_basis_points_prop_amm_sell = redemption_offer.fee_basis_points_prop_amm_sell;
-    redemption_offer.fee_basis_points_prop_amm_sell = new_fee_basis_points_prop_amm_sell;
+    let old_fee_basis_points_prop_amm_sell = replace_bps(
+        &mut ctx.accounts.redemption_offer.fee_basis_points_prop_amm_sell,
+        new_fee_basis_points_prop_amm_sell,
+        MAX_ALLOWED_FEE_BPS,
+        crate::OnreError::InvalidFee,
+    )?;
 
     emit!(RedemptionOfferPropAmmSellFeeUpdatedEvent {
         redemption_offer_pda: ctx.accounts.redemption_offer.key(),
@@ -164,19 +144,12 @@ pub fn update_redemption_offer_vault_target(
     ctx: Context<UpdateRedemptionOfferFee>,
     new_vault_target_bps: u16,
 ) -> Result<()> {
-    require!(
-        new_vault_target_bps <= MAX_BASIS_POINTS,
-        crate::OnreError::InvalidAmount
-    );
-
-    let redemption_offer = &mut ctx.accounts.redemption_offer;
-    require!(
-        new_vault_target_bps != redemption_offer.vault_target_bps,
-        crate::OnreError::NoChange
-    );
-
-    let old_vault_target_bps = redemption_offer.vault_target_bps;
-    redemption_offer.vault_target_bps = new_vault_target_bps;
+    let old_vault_target_bps = replace_bps(
+        &mut ctx.accounts.redemption_offer.vault_target_bps,
+        new_vault_target_bps,
+        MAX_BASIS_POINTS,
+        crate::OnreError::InvalidAmount,
+    )?;
 
     emit!(RedemptionOfferVaultTargetUpdatedEvent {
         redemption_offer_pda: ctx.accounts.redemption_offer.key(),
@@ -186,4 +159,14 @@ pub fn update_redemption_offer_vault_target(
     });
 
     Ok(())
+}
+
+/// Sets `*slot` to `new` and returns the previous value. `new` must be at most
+/// `max` and must differ from the current value.
+fn replace_bps(slot: &mut u16, new: u16, max: u16, invalid: crate::OnreError) -> Result<u16> {
+    if new > max {
+        return Err(error!(invalid));
+    }
+    require!(new != *slot, crate::OnreError::NoChange);
+    Ok(std::mem::replace(slot, new))
 }

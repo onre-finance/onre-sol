@@ -14,10 +14,10 @@ use crate::instructions::market_info::{load_main_offer, refresh_market_stats_pda
 use crate::instructions::offer::offer_utils::{
     calculate_redemption_vault_refill_amount, is_onyc_token_out_mint,
     load_redemption_offer_vault_target_bps_for_offer, process_offer_core, should_accrue_onyc_mint,
-    verify_offer_approval,
 };
 use crate::instructions::Offer;
 use crate::state::{ConfigurableVaultKind, State};
+use crate::utils::approver::approver_utils;
 use crate::utils::{
     execute_token_operations, get_or_create_associated_token_account, program_controls_mint,
     u64_to_dec9, ApprovalMessage, EnsureAtaParams, ExecTokenOpsParams,
@@ -178,13 +178,6 @@ pub fn take_offer_v2<'info>(
     token_in_amount: u64,
     approval_message: Option<ApprovalMessage>,
 ) -> Result<()> {
-    execute_take_offer_v2(ctx, token_in_amount, approval_message)
-}
-pub fn execute_take_offer_v2<'info>(
-    ctx: Context<'info, TakeOfferV2<'info>>,
-    token_in_amount: u64,
-    approval_message: Option<ApprovalMessage>,
-) -> Result<()> {
     let (vault_authority_bump, mint_authority_bump) = validate_take_offer_authorities(
         ctx.program_id,
         &ctx.accounts.vault_authority,
@@ -214,15 +207,23 @@ pub fn execute_take_offer_v2<'info>(
         None
     };
 
-    verify_offer_approval(
-        &offer,
-        &approval_message,
-        ctx.program_id,
-        &ctx.accounts.user.key(),
-        &ctx.accounts.state.approver1,
-        &ctx.accounts.state.approver2,
-        &ctx.accounts.instructions_sysvar,
-    )?;
+    if offer.needs_approval() {
+        let message = approval_message
+            .as_ref()
+            .ok_or_else(|| error!(crate::OnreError::ApprovalRequired))?;
+        msg!(
+            "Offer requires approval, verifying message {}",
+            message.expiry_unix
+        );
+        approver_utils::verify_approval_message_generic(
+            ctx.program_id,
+            &ctx.accounts.user.key(),
+            &ctx.accounts.state.approver1,
+            &ctx.accounts.state.approver2,
+            &ctx.accounts.instructions_sysvar,
+            message,
+        )?;
+    }
 
     let result = process_offer_core(
         &offer,
