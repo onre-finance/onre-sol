@@ -10,6 +10,24 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 - Every step that changes who can mint or which BUFFER accrues is **one** Squads transaction. If any instruction fails, nothing changes.
 - Do not turn on the kill switch during the transition; it stops both systems.
 
+**Squads proposals**
+
+The boss is a Squads v4 vault, so every boss step is a proposal. A proposal stores each account of its transaction as 32 bytes, and the transaction that creates it must fit 1,232 bytes.
+
+- Every single boss instruction fits as it is. The largest is `mint_to` with the per-mint accounts (24 accounts, 1,156 bytes).
+- Two things do not fit a plain proposal and need an **address lookup table**:
+    - the step 18 switch transaction (about 30 accounts, 1,468 bytes; 634 with a table);
+    - `set_managed_token_supply_exclusions` with more than 18 accounts (a full list of 20 is 1,279 bytes; 507 with a table).
+- To use a table:
+    1. create it and add every account of the transaction that is neither a signer nor a program;
+    2. wait one slot, then freeze it, so nobody can deactivate it while the proposal waits for approvals;
+    3. build the proposal with the table. Approvers then see table indexes, so check the resolved account list before approving;
+    4. execute with the same table.
+- Fund the vault before step 3. It pays the rent of every account the transition creates, about 0.065 SOL in total, and it holds no SOL today.
+- Set a compute limit on heavy executions: the switch alone uses about 214,000 units and the whole of step 18 about 320,000, above the 200,000 default.
+
+These numbers come from `programs/onreapp/tests/squads_proposals.rs`, which sends every boss call through the Squads program from mainnet on a fork.
+
 ## A. Upgrade (nobody notices)
 
 1. Update every `mint_to` caller (Squads templates, scripts, backend) to pass the nine new trailing accounts, using the program ID as `None`. The current program should ignore extra accounts, so you can do this before the upgrade. Saved transactions with the old account list fail after it.
@@ -21,10 +39,10 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 
 ## B. Register ONyc as a managed token (nobody notices)
 
-3. `register_managed_token` for ONyc. Keep minting **direct** (the program PDA stays mint authority), because the legacy instructions can only mint directly.
+3. `register_managed_token` for ONyc. The vault needs SOL from here on (see Squads proposals). Keep minting **direct** (the program PDA stays mint authority), because the legacy instructions can only mint directly.
 4. `set_managed_token_mint_limits` to the **same** values as `State` `max_supply` / `max_mint_amount`. Registration starts with no caps (0 / 0), and setting the values already stored fails with `NoChange`, so skip this step while `State` has no caps either. That is the case on mainnet today.
 5. `create_pricer` (USD, instance 0), then `sync_onyc_pricer_from_main_offer`. It copies the main offer's vectors unchanged, so the Pricer gives the same price and NAV adjustment. Before step 19 `add_pricer_vector` is rejected for this Pricer. The rejection applies only to ONyc's USD instance 0 Pricer; other ONyc Pricers and other tokens take `add_pricer_vector` as usual.
-6. `set_managed_token_supply_exclusions` with the same accounts as the legacy exclusion list. It writes the legacy cache too. From now on, change exclusions only through this instruction.
+6. `set_managed_token_supply_exclusions` with the same accounts as the legacy exclusion list. It writes the legacy cache too. From now on, change exclusions only through this instruction. The instruction replaces the whole list, so a list of more than 18 accounts needs a lookup table (see Squads proposals).
 7. Select ONyc's market stats: `set_managed_token_market_stats` with the legacy `["market_stats"]` singleton, or `initialize_managed_token_market_stats` for a per-mint account.
 8. `initialize_managed_token_buffer` for ONyc. It stays inactive until step 19. The switch creates the ONyc ATAs of its three vaults if they are missing.
 9. Create the SPL mint multisig now, even if CCIP comes much later (system `create_account` + `InitializeMultisig` under ONyc's token program):
@@ -58,7 +76,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 
 ## D. Switch (one Squads transaction)
 
-18. Build **one** Squads transaction:
+18. Build **one** Squads transaction. It does not fit a plain proposal, so put its accounts in a lookup table first (see Squads proposals) and set a compute limit of at least 400,000 units on the execution:
     1. `switch_onyc_buffer_to_per_mint`: final legacy accrual, then the per-mint BUFFER takes over the APR, fees and high-water mark. This cannot be undone.
     2. `delete_all_offer_vectors` for **every** legacy ONyc offer, including `State::main_offer`.
     3. `set_offer_disabled(true)` on every legacy ONyc offer and `set_redemption_offer_disabled(true)` on every legacy redemption offer. Without this, a legacy redemption request can still be created after the switch and can never be fulfilled. Cancelling stays possible.
