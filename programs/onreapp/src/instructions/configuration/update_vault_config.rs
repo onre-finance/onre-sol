@@ -47,24 +47,11 @@ pub fn update_vault_config(
         hard_wall_target_bps,
     )?;
     let previous = (**a.vault).clone();
-    require!(
-        (
-            withdrawal_destination,
-            refill_target_bps,
-            refill_share_bps,
-            hard_wall_target_bps
-        ) != (
-            previous.withdrawal_destination,
-            previous.refill_target_bps,
-            previous.refill_share_bps,
-            previous.hard_wall_target_bps
-        ),
-        OnreError::NoChange
-    );
     a.vault.withdrawal_destination = withdrawal_destination;
     a.vault.refill_target_bps = refill_target_bps;
     a.vault.refill_share_bps = refill_share_bps;
     a.vault.hard_wall_target_bps = hard_wall_target_bps;
+    require!(**a.vault != previous, OnreError::NoChange);
     emit!(VaultConfigUpdatedEvent {
         boss: a.boss.key(),
         vault: a.vault.key(),

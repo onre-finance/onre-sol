@@ -1,7 +1,8 @@
 //! Boss-only copy of the legacy main offer's vectors into ONyc's canonical Pricer,
 //! so legacy and modular ONyc offers price identically while both are live.
+use super::add_pricer_vector::validate_vector_shape;
 use crate::{
-    constants::{seeds::STATE, MAX_PRICER_APR, MAX_PRICE_FIX_DURATION, MAX_VECTORS},
+    constants::{seeds::STATE, MAX_VECTORS},
     instructions::Offer,
     model::{seeds::PRICER, Pricer, PricingDenomination, PricingVector},
     state::State,
@@ -63,20 +64,6 @@ pub fn sync_onyc_pricer_from_main_offer(ctx: Context<SyncOnycPricerFromMainOffer
             if legacy.start_time == 0 {
                 continue;
             }
-            require!(
-                legacy.base_time > 0 && legacy.base_price > 0,
-                OnreError::ZeroValue
-            );
-            require!(
-                legacy.base_time <= legacy.start_time,
-                OnreError::InvalidTimeRange
-            );
-            require!(
-                legacy.price_fix_duration > 0
-                    && legacy.price_fix_duration <= MAX_PRICE_FIX_DURATION,
-                OnreError::InvalidPriceFixDuration
-            );
-            require!(legacy.apr <= MAX_PRICER_APR, OnreError::PricerAprTooHigh);
             *slot = PricingVector {
                 start_time: legacy.start_time,
                 base_time: legacy.base_time,
@@ -84,6 +71,7 @@ pub fn sync_onyc_pricer_from_main_offer(ctx: Context<SyncOnycPricerFromMainOffer
                 apr: legacy.apr,
                 price_fix_duration: legacy.price_fix_duration,
             };
+            validate_vector_shape(slot)?;
         }
     }
     a.pricer.vectors = vectors;

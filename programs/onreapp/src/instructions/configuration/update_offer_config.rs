@@ -110,28 +110,7 @@ pub fn update_offer_config(ctx: Context<UpdateOfferConfig>) -> Result<()> {
             .unwrap_or_default(),
         ..previous.clone()
     };
-    require!(
-        (
-            next.pricer,
-            next.quoter,
-            next.pressure_state,
-            next.fee_config,
-            next.proceeds_vault,
-            next.source_vault,
-            next.destination_vault,
-            next.haircut_vault,
-        ) != (
-            previous.pricer,
-            previous.quoter,
-            previous.pressure_state,
-            previous.fee_config,
-            previous.proceeds_vault,
-            previous.source_vault,
-            previous.destination_vault,
-            previous.haircut_vault,
-        ),
-        OnreError::NoChange
-    );
+    require!(next != previous, OnreError::NoChange);
     let boss = a.boss.key();
     let offer_config = a.offer_config.key();
     ctx.accounts.offer_config.set_inner(next.clone());
