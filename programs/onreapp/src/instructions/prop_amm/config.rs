@@ -13,10 +13,7 @@ pub const CADENCE_WAVE_SCALE: u128 = 10_000;
 pub const CADENCE_WAVE_STEP: u32 = 1_000;
 pub const MAX_CADENCE_WAVE_SCALED: u32 = 50_000;
 pub const DEFAULT_CADENCE_WAVE_SCALED: u32 = 10_000;
-pub const CADENCE_WAVE_EASE: u128 = 8;
-pub const CADENCE_WAVE_CAP_DIVISOR: u128 = 3;
 pub const DEFAULT_EPOCH_DURATION_SECONDS: i64 = 86_400;
-pub const WALL_SENSITIVITY_SCALE: u128 = 10_000;
 pub const DEFAULT_WALL_SENSITIVITY_SCALED: u32 = 20_000;
 pub const DEFAULT_MINIMUM_SELL_HAIRCUT_ONYC: u64 = 5_000_000_000;
 pub const PROP_AMM_PAIR_STATE_RESERVED_BYTES: usize = 284;
@@ -117,42 +114,23 @@ pub fn configure_prop_amm(
     minimum_sell_haircut_onyc: u64,
 ) -> Result<()> {
     require!(
-        curve_peg_haircut_bps <= MAX_BASIS_POINTS,
+        curve_peg_haircut_bps <= MAX_BASIS_POINTS
+            && (CURVE_EXPONENT_STEP..=CURVE_EXPONENT_SCALE.saturating_mul(10))
+                .contains(&curve_exponent_scaled)
+            && curve_exponent_scaled.is_multiple_of(CURVE_EXPONENT_STEP)
+            && cadence_threshold > 0
+            && cadence_wave_scaled <= MAX_CADENCE_WAVE_SCALED
+            && cadence_wave_scaled.is_multiple_of(CADENCE_WAVE_STEP)
+            && epoch_duration_seconds > 0
+            && wall_sensitivity_scaled > 0,
         crate::OnreError::InvalidAmount
     );
-    require!(
-        (CURVE_EXPONENT_STEP..=CURVE_EXPONENT_SCALE.saturating_mul(10))
-            .contains(&curve_exponent_scaled),
-        crate::OnreError::InvalidAmount
-    );
-    require!(
-        curve_exponent_scaled.is_multiple_of(CURVE_EXPONENT_STEP),
-        crate::OnreError::InvalidAmount
-    );
-    require!(cadence_threshold > 0, crate::OnreError::InvalidAmount);
-    require!(
-        cadence_wave_scaled <= MAX_CADENCE_WAVE_SCALED,
-        crate::OnreError::InvalidAmount
-    );
-    require!(
-        cadence_wave_scaled.is_multiple_of(CADENCE_WAVE_STEP),
-        crate::OnreError::InvalidAmount
-    );
-    require!(epoch_duration_seconds > 0, crate::OnreError::InvalidAmount);
-    require!(wall_sensitivity_scaled > 0, crate::OnreError::InvalidAmount);
 
     let offer = ctx.accounts.offer.load()?;
     offer.require_mints(ctx.accounts.asset_mint.key(), ctx.accounts.state.onyc_mint)?;
 
     let prop_amm_pair_state = &mut ctx.accounts.prop_amm_pair_state;
-    let old_enabled = prop_amm_pair_state.enabled;
-    let old_curve_peg_haircut_bps = prop_amm_pair_state.curve_peg_haircut_bps;
-    let old_curve_exponent_scaled = prop_amm_pair_state.curve_exponent_scaled;
-    let old_cadence_threshold = prop_amm_pair_state.cadence_threshold;
-    let old_cadence_wave_scaled = prop_amm_pair_state.cadence_wave_scaled;
-    let old_epoch_duration_seconds = prop_amm_pair_state.epoch_duration_seconds;
-    let old_wall_sensitivity_scaled = prop_amm_pair_state.wall_sensitivity_scaled;
-    let old_minimum_sell_haircut_onyc = prop_amm_pair_state.minimum_sell_haircut_onyc;
+    let old = PropAmmPairState::clone(prop_amm_pair_state);
 
     prop_amm_pair_state.offer = ctx.accounts.offer.key();
     prop_amm_pair_state.asset_mint = ctx.accounts.asset_mint.key();
@@ -174,21 +152,21 @@ pub fn configure_prop_amm(
         offer: ctx.accounts.offer.key(),
         asset_mint: ctx.accounts.asset_mint.key(),
         onyc_mint: ctx.accounts.state.onyc_mint,
-        old_enabled,
+        old_enabled: old.enabled,
         new_enabled: enabled,
-        old_curve_peg_haircut_bps,
+        old_curve_peg_haircut_bps: old.curve_peg_haircut_bps,
         new_curve_peg_haircut_bps: curve_peg_haircut_bps,
-        old_curve_exponent_scaled,
+        old_curve_exponent_scaled: old.curve_exponent_scaled,
         new_curve_exponent_scaled: curve_exponent_scaled,
-        old_cadence_threshold,
+        old_cadence_threshold: old.cadence_threshold,
         new_cadence_threshold: cadence_threshold,
-        old_cadence_wave_scaled,
+        old_cadence_wave_scaled: old.cadence_wave_scaled,
         new_cadence_wave_scaled: cadence_wave_scaled,
-        old_epoch_duration_seconds,
+        old_epoch_duration_seconds: old.epoch_duration_seconds,
         new_epoch_duration_seconds: epoch_duration_seconds,
-        old_wall_sensitivity_scaled,
+        old_wall_sensitivity_scaled: old.wall_sensitivity_scaled,
         new_wall_sensitivity_scaled: wall_sensitivity_scaled,
-        old_minimum_sell_haircut_onyc,
+        old_minimum_sell_haircut_onyc: old.minimum_sell_haircut_onyc,
         new_minimum_sell_haircut_onyc: minimum_sell_haircut_onyc,
     });
 

@@ -179,14 +179,6 @@ pub fn open_swap_sell<'info>(
         SwapSide::Sell,
     )?;
 
-    execute_open_swap_sell(ctx, token_in_amount, minimum_out)
-}
-
-fn execute_open_swap_sell<'info>(
-    ctx: Context<'info, OpenSwapSell<'info>>,
-    token_in_amount: u64,
-    minimum_out: u64,
-) -> Result<()> {
     let (_, mint_authority_bump) = validate_take_offer_authorities(
         ctx.program_id,
         &ctx.accounts.offer_vault_authority,
