@@ -147,8 +147,10 @@ fn settle_collected_input<'info>(
             let proceeds = a
                 .proceeds_token_in
                 .ok_or(OnreError::InvalidConfigurableVaultTokenAccount)?;
-            liquidity::deposit_destination(
+            liquidity::deposit_input(
                 a,
+                a.custody.destination_vault.as_ref(),
+                a.custody.destination_token_in.as_ref(),
                 route.input,
                 &route.authority,
                 route.signer_seeds,
@@ -178,8 +180,10 @@ fn settle_collected_input<'info>(
         }
         OfferDirection::ManagedToAsset => {
             if a.config.offer_config.destination_vault().is_some() {
-                liquidity::deposit_destination(
+                liquidity::deposit_input(
                     a,
+                    a.custody.destination_vault.as_ref(),
+                    a.custody.destination_token_in.as_ref(),
                     route.input,
                     &route.authority,
                     route.signer_seeds,
@@ -197,8 +201,10 @@ fn settle_collected_input<'info>(
                     route.signer_seeds.unwrap_or(&[]),
                     quote.net_input_amount - retained,
                 )?;
-                liquidity::deposit_haircut(
+                liquidity::deposit_input(
                     a,
+                    a.custody.haircut_vault.as_ref(),
+                    a.custody.haircut_token_in.as_ref(),
                     route.input,
                     &route.authority,
                     route.signer_seeds,

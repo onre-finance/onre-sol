@@ -10,7 +10,7 @@ pub use modular_accrual::ManagedTokenBufferAccruedEvent;
 
 /// The active BUFFER's accounts: the legacy singleton set for ONyc before the
 /// one-way switch, the per-mint set otherwise.
-fn context<'a, 'info>(a: &Execution<'a, 'info>) -> Result<BufferContext<'a, 'info>> {
+pub(super) fn context<'a, 'info>(a: &Execution<'a, 'info>) -> Result<BufferContext<'a, 'info>> {
     let b = a.buffer;
     let onyc_legacy =
         a.managed_mint().key() == a.state.onyc_mint && a.state.onyc_legacy_buffer_active();
@@ -47,30 +47,4 @@ fn context<'a, 'info>(a: &Execution<'a, 'info>) -> Result<BufferContext<'a, 'inf
         configured_mint_multisig: a.config.managed_token.mint_multisig(),
         mint_multisig: b.mint_multisig.as_ref(),
     })
-}
-
-pub(super) fn accrue_before_execution(
-    program_id: &Pubkey,
-    a: &Execution,
-    authority_bump: u8,
-    now: i64,
-    max_supply: u64,
-    max_mint: u64,
-) -> Result<bool> {
-    modular_accrual::accrue(
-        program_id,
-        &context(a)?,
-        authority_bump,
-        now,
-        max_supply,
-        max_mint,
-    )
-}
-
-pub(super) fn store_post_execution_supply(
-    program_id: &Pubkey,
-    a: &Execution,
-    now: i64,
-) -> Result<()> {
-    modular_accrual::store_post_supply(program_id, &context(a)?, now)
 }
