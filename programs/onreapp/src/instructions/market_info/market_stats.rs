@@ -1,13 +1,7 @@
 use super::MarketValuation;
 use crate::{
     constants::{seeds, PRICE_DECIMALS},
-    instructions::{
-        market_info::{
-            offer_valuation_utils::get_nav_adjustment_snapshot,
-            supply_exclusions::excluded_supply_amount,
-        },
-        Offer, OfferVector,
-    },
+    instructions::{market_info::supply_exclusions::excluded_supply_amount, Offer},
     model::ManagedTokenConfig,
     state::{MarketStats, State},
     utils::{
@@ -135,18 +129,6 @@ pub fn update_market_stats_account(
     let clock = Clock::get()?;
     apply_market_stats_snapshot(market_stats, snapshot, &clock);
     Ok(())
-}
-
-pub fn refresh_market_stats_typed(
-    offer: &Offer,
-    onyc_mint: &InterfaceAccount<Mint>,
-    excluded_balance_amount: u64,
-    market_stats: &mut MarketStats,
-    bump: u8,
-) -> Result<()> {
-    let snapshot = recompute_market_stats(offer, onyc_mint, excluded_balance_amount)?;
-    market_stats.bump = bump;
-    update_market_stats_account(market_stats, snapshot)
 }
 
 pub fn refresh_market_stats_pda<'info>(
@@ -350,21 +332,6 @@ pub fn read_market_stats_account(market_stats_account: &AccountInfo) -> Result<M
     )
 }
 
-pub fn write_market_stats_account(
-    market_stats_account: &AccountInfo,
-    market_stats: &MarketStats,
-) -> Result<()> {
-    let mut data = market_stats_account.try_borrow_mut_data()?;
-    let mut slice: &mut [u8] = &mut data;
-    market_stats.try_serialize(&mut slice)
-}
-
-pub fn calculate_nav_adjustment(offer: &Offer, active_vector: OfferVector) -> Result<i64> {
-    Ok(get_nav_adjustment_snapshot(offer, &active_vector)
-        .map_err(|_| error!(OnreError::Overflow))?
-        .adjustment)
-}
-
 pub fn calculate_tvl(circulating_supply: u64, nav: u64) -> Result<u64> {
     (circulating_supply as u128)
         .checked_mul(nav as u128)
@@ -452,7 +419,17 @@ pub fn calculate_apy_from_apr(apr_scaled: u64) -> Result<u64> {
 mod tests {
     use super::*;
     use crate::constants::MAX_VECTORS;
+    use crate::instructions::OfferVector;
+    use crate::model::PricingVector;
     use std::mem::zeroed;
+
+    fn calculate_nav_adjustment(offer: &Offer, active_vector: OfferVector) -> Result<i64> {
+        let vectors = offer.vectors.iter().map(PricingVector::from);
+        Ok(
+            pricing::nav_adjustment_snapshot(vectors, &PricingVector::from(&active_vector))?
+                .adjustment,
+        )
+    }
 
     fn offer_with_vectors(vectors: [OfferVector; MAX_VECTORS]) -> Offer {
         let mut offer: Offer = unsafe { zeroed() };
