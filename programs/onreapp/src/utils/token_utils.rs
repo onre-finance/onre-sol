@@ -1,6 +1,6 @@
-use crate::constants::{seeds, MAX_BASIS_POINTS, PRICE_DECIMALS};
+use crate::constants::{seeds, PRICE_DECIMALS};
 use crate::errors::OnreError;
-use crate::utils::math_utils::ceil_div_u128;
+use crate::utils::pricing::pricing_error;
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::program_option::COption;
 use anchor_lang::system_program;
@@ -159,26 +159,29 @@ pub fn calculate_token_out_amount(
         crate::OnreError::DecimalsExceedMax
     );
 
-    let token_in_amount_u128 = token_in_amount as u128;
-    let price_u128 = price as u128;
-
-    // Calculate: numerator = token_in_amount * 10^(token_out_decimals + 9)
-    let numerator = token_in_amount_u128
-        .checked_mul(10_u128.pow((token_out_decimals + PRICE_DECIMALS) as u32))
-        .ok_or(crate::OnreError::MathOverflow)?;
-
-    // Calculate: denominator = price * 10^token_in_decimals
-    let denominator = price_u128
-        .checked_mul(10_u128.pow(token_in_decimals as u32))
-        .ok_or(crate::OnreError::MathOverflow)?;
-
-    let result = numerator / denominator;
-
-    // Validate result fits in u64 before casting
-    require!(result <= u64::MAX as u128, crate::OnreError::ResultOverflow);
+    // The library converts after deducting a fee; the caller already did, so none here.
+    let result = onre_pricing::buy::calculate_amount_out(
+        token_in_amount,
+        price,
+        0,
+        token_in_decimals,
+        token_out_decimals,
+    )
+    .map_err(|error| {
+        // The library reports one overflow error. Keep this program's two: the
+        // scaled input not fitting u128, and an output above u64::MAX.
+        let scale = 10_u128.pow((token_out_decimals + PRICE_DECIMALS) as u32);
+        if error == onre_pricing::PricingError::MathOverflow
+            && (token_in_amount as u128).checked_mul(scale).is_some()
+        {
+            crate::OnreError::ResultOverflow.into()
+        } else {
+            pricing_error(error, crate::OnreError::MathOverflow)
+        }
+    })?;
     require!(result > 0, crate::OnreError::InvalidAmount);
 
-    Ok(result as u64)
+    Ok(result)
 }
 
 /// Formats a u64 number as a decimal string with 9 decimal places
@@ -239,13 +242,9 @@ pub struct CalculateFeeResult {
 /// assert_eq!(result.token_in_net_amount, 950);
 /// ```
 pub fn calculate_fees(token_in_amount: u64, fee_basis_points: u16) -> Result<CalculateFeeResult> {
-    // Calculate fee amount in token_in tokens using ceiling division
-    // This ensures fees always round up in favor of the protocol
-    let fee_numerator = (token_in_amount as u128)
-        .checked_mul(fee_basis_points as u128)
-        .ok_or(crate::OnreError::MathOverflow)?;
-    let token_fee_amount = ceil_div_u128(fee_numerator, MAX_BASIS_POINTS as u128)
-        .ok_or(crate::OnreError::MathOverflow)? as u64;
+    // Ceiling division in `onre-pricing`: fees round up in favor of the protocol.
+    let token_fee_amount = onre_pricing::calculate_fee(token_in_amount, fee_basis_points)
+        .map_err(|error| pricing_error(error, crate::OnreError::MathOverflow))?;
 
     // Amount after fee deduction for the main offer exchange
     let token_net_amount = token_in_amount
@@ -280,6 +279,22 @@ pub fn validate_max_supply(current_supply: u64, amount: u64, max_supply: u64) ->
     Ok(())
 }
 
+/// Applies the per-mint amount cap and the max-supply cap; zero disables either.
+pub(crate) fn validate_mint_limits(
+    mint: &InterfaceAccount<Mint>,
+    amount: u64,
+    max_supply: u64,
+    max_mint_amount: u64,
+) -> Result<()> {
+    if max_mint_amount > 0 {
+        require!(
+            amount <= max_mint_amount,
+            crate::OnreError::MaxMintAmountExceeded
+        );
+    }
+    validate_max_supply(mint.supply, amount, max_supply)
+}
+
 /// Mints tokens with max-supply and per-mint amount validation.
 ///
 /// `max_supply == 0` or `max_mint_amount == 0` disables that respective cap.
@@ -294,14 +309,7 @@ pub fn mint_tokens<'info>(
     max_supply: u64,
     max_mint_amount: u64,
 ) -> Result<()> {
-    if max_mint_amount > 0 {
-        require!(
-            amount <= max_mint_amount,
-            crate::OnreError::MaxMintAmountExceeded
-        );
-    }
-
-    validate_max_supply(mint.supply, amount, max_supply)?;
+    validate_mint_limits(mint, amount, max_supply, max_mint_amount)?;
 
     // Perform the mint operation
     let mint_accounts = MintToChecked {
@@ -449,19 +457,24 @@ pub fn execute_token_operations(params: ExecTokenOpsParams) -> Result<()> {
     let controls_token_in_mint =
         program_controls_mint(params.token_in_mint, params.mint_authority_pda);
 
-    if controls_token_in_mint {
-        require!(params.token_in_refill_amount == 0, OnreError::InvalidAmount);
-
-        // Transfer net amount to burn account
+    // Every token_in payment leaves the same source under the same authority.
+    let pay_in = |to, amount| {
         transfer_tokens(
             params.token_in_mint,
             params.token_in_program,
             params.token_in_source_account,
-            params.token_in_burn_account,
+            to,
             params.token_in_authority,
             params.token_in_source_signer_seeds,
-            params.token_in_net_amount,
-        )?;
+            amount,
+        )
+    };
+
+    if controls_token_in_mint {
+        require!(params.token_in_refill_amount == 0, OnreError::InvalidAmount);
+
+        // Transfer net amount to burn account
+        pay_in(params.token_in_burn_account, params.token_in_net_amount)?;
 
         // Burn only the net amount (fees are not burned)
         burn_tokens(
@@ -472,20 +485,6 @@ pub fn execute_token_operations(params: ExecTokenOpsParams) -> Result<()> {
             params.vault_authority_signer_seeds.unwrap(),
             params.token_in_net_amount,
         )?;
-
-        // Transfer fee amount to the configured fee vault
-        if params.token_in_fee_amount > 0 {
-            msg!("Transferring fee amount to fee vault");
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                params.token_in_fee_destination_account,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                params.token_in_fee_amount,
-            )?;
-        }
     } else {
         require!(
             params.token_in_refill_amount <= params.token_in_net_amount,
@@ -500,40 +499,23 @@ pub fn execute_token_operations(params: ExecTokenOpsParams) -> Result<()> {
             let refill_destination = params
                 .token_in_refill_destination_account
                 .ok_or(OnreError::InvalidVaultTokenInAccount)?;
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                refill_destination,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                params.token_in_refill_amount,
-            )?;
+            pay_in(refill_destination, params.token_in_refill_amount)?;
         }
 
         if proceeds_amount > 0 {
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                params.token_in_destination_account,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                proceeds_amount,
-            )?;
+            pay_in(params.token_in_destination_account, proceeds_amount)?;
         }
+    }
 
-        if params.token_in_fee_amount > 0 {
-            transfer_tokens(
-                params.token_in_mint,
-                params.token_in_program,
-                params.token_in_source_account,
-                params.token_in_fee_destination_account,
-                params.token_in_authority,
-                params.token_in_source_signer_seeds,
-                params.token_in_fee_amount,
-            )?;
+    // Transfer fee amount to the configured fee vault
+    if params.token_in_fee_amount > 0 {
+        if controls_token_in_mint {
+            msg!("Transferring fee amount to fee vault");
         }
+        pay_in(
+            params.token_in_fee_destination_account,
+            params.token_in_fee_amount,
+        )?;
     }
 
     // Step 2: Program distributes token_out
