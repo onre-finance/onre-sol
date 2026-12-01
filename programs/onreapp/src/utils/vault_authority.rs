@@ -112,18 +112,8 @@ pub(crate) fn validate_liquidity_vault(
     } else {
         let vault = ConfigurableVault::try_deserialize(&mut data.as_ref())
             .map_err(|_| error!(OnreError::InvalidConfigurableVaultData))?;
-        let kind = match vault.kind {
-            0 => ConfigurableVaultKind::OfferFee,
-            1 => ConfigurableVaultKind::ManagementFee,
-            2 => ConfigurableVaultKind::PerformanceFee,
-            3 => ConfigurableVaultKind::PropAmmBuyFee,
-            4 => ConfigurableVaultKind::OfferProceeds,
-            5 => ConfigurableVaultKind::PropAmmProceeds,
-            6 => ConfigurableVaultKind::PermissionlessOfferFee,
-            7 => ConfigurableVaultKind::RedemptionFee,
-            8 => ConfigurableVaultKind::PropAmmSellFee,
-            _ => return err!(OnreError::InvalidConfigurableVaultKind),
-        };
+        let kind = ConfigurableVaultKind::from_u8(vault.kind)
+            .ok_or_else(|| error!(OnreError::InvalidConfigurableVaultKind))?;
         let (expected, bump) =
             Pubkey::find_program_address(&[seeds::CONFIGURABLE_VAULT, kind.seed()], program_id);
         require!(vault.bump == bump, OnreError::InvalidConfigurableVault);

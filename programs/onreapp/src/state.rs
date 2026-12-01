@@ -134,7 +134,20 @@ pub enum ConfigurableVaultKind {
 }
 
 impl ConfigurableVaultKind {
-    pub fn seed(self) -> &'static [u8] {
+    /// Every kind, at the index that is its stored `u8` value.
+    const ALL: [Self; 9] = [
+        Self::OfferFee,
+        Self::ManagementFee,
+        Self::PerformanceFee,
+        Self::PropAmmBuyFee,
+        Self::OfferProceeds,
+        Self::PropAmmProceeds,
+        Self::PermissionlessOfferFee,
+        Self::RedemptionFee,
+        Self::PropAmmSellFee,
+    ];
+
+    pub const fn seed(self) -> &'static [u8] {
         match self {
             Self::OfferFee => crate::constants::seeds::OFFER_FEE_VAULT,
             Self::ManagementFee => crate::constants::seeds::MANAGEMENT_FEE_VAULT,
@@ -149,19 +162,26 @@ impl ConfigurableVaultKind {
     }
 
     pub const fn as_u8(self) -> u8 {
-        match self {
-            Self::OfferFee => 0,
-            Self::ManagementFee => 1,
-            Self::PerformanceFee => 2,
-            Self::PropAmmBuyFee => 3,
-            Self::OfferProceeds => 4,
-            Self::PropAmmProceeds => 5,
-            Self::PermissionlessOfferFee => 6,
-            Self::RedemptionFee => 7,
-            Self::PropAmmSellFee => 8,
+        self as u8
+    }
+
+    pub const fn from_u8(kind: u8) -> Option<Self> {
+        if (kind as usize) < Self::ALL.len() {
+            Some(Self::ALL[kind as usize])
+        } else {
+            None
         }
     }
 }
+
+// `ALL` must list the kinds in the order of their stored values.
+const _: () = {
+    let mut index = 0;
+    while index < ConfigurableVaultKind::ALL.len() {
+        assert!(ConfigurableVaultKind::ALL[index] as usize == index);
+        index += 1;
+    }
+};
 
 /// Program-owned configurable accounting vault authority.
 #[account]
