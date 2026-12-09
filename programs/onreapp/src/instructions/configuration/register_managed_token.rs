@@ -57,7 +57,8 @@ pub fn register_managed_token(ctx: Context<RegisterManagedToken>) -> Result<()> 
         bump: ctx.bumps.managed_token,
         market_stats: Pubkey::default(),
         mint_multisig: Pubkey::default(),
-        reserved: [0; 128],
+        bridge_settler: Pubkey::default(),
+        reserved: [0; 96],
     });
     emit!(ManagedTokenRegisteredEvent {
         boss: ctx.accounts.boss.key(),

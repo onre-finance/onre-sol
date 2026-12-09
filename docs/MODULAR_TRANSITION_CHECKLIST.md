@@ -126,6 +126,7 @@ Not before step 19: legacy instructions only mint directly, so with a multisig t
     1. Use the step 9 multisig.
     2. Set up the CCIP token pool for ONyc on the Chainlink side.
     3. Check that every client already passes the multisig (step 12). Saved `mint_to` Squads transactions must pass it too.
+    4. Set the pool signer with `set_managed_token_bridge_settler` and register the pool lookup table with the accounts needed for bridge settlement.
 27. Make the switch in **one** Squads transaction, in this order:
     1. `transfer_mint_authority_to_boss`: PDA → boss (the Squads vault).
     2. SPL Token `set_authority` (`MintTokens`), signed by the boss: boss → multisig.
@@ -135,7 +136,7 @@ Not before step 19: legacy instructions only mint directly, so with a multisig t
 28. Verify a modular `take_offer`, `mint_to` and `settle_managed_token_buffer`.
     - Rollback: `disable_managed_token_mint_multisig` alone. It reclaims mint authority to the PDA by signing as the multisig member.
     - Clients that always pass the multisig are not affected: the program ignored it before the flip and mints through it afterwards. A client that does not pass it fails with `MintMultisigRequired` from the flip on.
-    - CCIP mints are outside ONyc's per-mint caps. The BUFFER accrues on them only from the next settle or trade.
+    - CCIP mints are outside ONyc's per-mint caps. The pool settles BUFFER before each bridge mint or burn. onreapp records the post-bridge supply for the next accrual and uses it to refresh market stats.
 
 ## Rollback
 

@@ -172,7 +172,8 @@ export const OnreappErrorCode = {
   OnycPricerFollowsMainOffer: 6169,
   NotWhitelisted: 6170,
   OfferNotWhitelisted: 6171,
-  LegacySupplyExclusionsRetired: 6172
+  LegacySupplyExclusionsRetired: 6172,
+  InvalidBridgeSettler: 6173
 };
 
 export type OnreappErrorName = keyof typeof OnreappErrorCode;

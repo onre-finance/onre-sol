@@ -44,10 +44,12 @@ fn accrue(program_id: &Pubkey, a: &mut ManagedBufferAccounts, bump: u8, now: i64
     Ok(())
 }
 
-/// Refreshes the mint's market stats after a standalone BUFFER operation.
+/// Refreshes the mint's market stats after a standalone BUFFER operation, reporting
+/// `supply` as the mint's total supply.
 fn refresh_market_stats<'info>(
     program_id: &Pubkey,
     a: &ManagedBufferAccounts<'info>,
+    supply: u64,
     market_stats: AccountInfo<'info>,
     legacy_market_stats: Option<AccountInfo<'info>>,
     supply_exclusions: AccountInfo<'info>,
@@ -58,6 +60,7 @@ fn refresh_market_stats<'info>(
         &a.state,
         &a.managed_token,
         &a.managed_mint,
+        supply,
         &supply_exclusions,
         &market_stats,
         legacy_market_stats.as_ref(),
@@ -79,6 +82,7 @@ fn accrue_and_refresh<'info>(
     refresh_market_stats(
         program_id,
         a,
+        a.managed_mint.supply,
         market_stats,
         legacy_market_stats,
         supply_exclusions,
