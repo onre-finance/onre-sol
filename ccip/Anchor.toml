@@ -1,0 +1,15 @@
+[toolchain]
+anchor_version = "1.1.2"
+solana_version = "3.1.14"
+
+[features]
+seeds = false
+skip-lint = true
+resolution = true
+
+[programs.localnet]
+burnmint_token_pool = "41FGToCmdaWa1dgZLKFAjvmx6e6AjVTX7SVRibvsMGVB"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"

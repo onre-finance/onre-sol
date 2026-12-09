@@ -302,6 +302,26 @@ pub mod onreapp {
         managed_buffer::settle_managed_token_buffer(ctx)
     }
 
+    /// Per-mint BUFFER settlement signed by the mint's configured bridge settler (a
+    /// bridge pool's signer PDA, by CPI) before every bridge mint or burn.
+    /// `supply_change` is the mint or burn the pool makes right after; the next
+    /// accrual starts from the supply after it.
+    pub fn settle_managed_token_buffer_for_bridge(
+        ctx: Context<SettleManagedTokenBufferForBridge>,
+        supply_change: BridgeSupplyChange,
+    ) -> Result<()> {
+        managed_buffer::settle_managed_token_buffer_for_bridge(ctx, supply_change)
+    }
+
+    /// Sets the bridge pool signer allowed to call `settle_managed_token_buffer_for_bridge`
+    /// for this mint; `Pubkey::default()` disables it. Boss only.
+    pub fn set_managed_token_bridge_settler(
+        ctx: Context<SetManagedTokenBridgeSettler>,
+        bridge_settler: Pubkey,
+    ) -> Result<()> {
+        configuration::set_managed_token_bridge_settler(ctx, bridge_settler)
+    }
+
     /// Boss-only per-mint BUFFER policy update after settling the previous settings.
     pub fn set_managed_token_buffer_settings(
         ctx: Context<SetManagedTokenBufferSettings>,

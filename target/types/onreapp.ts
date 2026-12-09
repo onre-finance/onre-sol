@@ -11225,6 +11225,86 @@ export type Onreapp = {
       "args": []
     },
     {
+      "name": "setManagedTokenBridgeSettler",
+      "docs": [
+        "Sets the bridge pool signer allowed to call `settle_managed_token_buffer_for_bridge`",
+        "for this mint; `Pubkey::default()` disables it. Boss only."
+      ],
+      "discriminator": [
+        174,
+        88,
+        84,
+        242,
+        69,
+        4,
+        3,
+        103
+      ],
+      "accounts": [
+        {
+          "name": "managedToken",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  110,
+                  97,
+                  103,
+                  101,
+                  100,
+                  95,
+                  116,
+                  111,
+                  107,
+                  101,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "managedToken.managedMint",
+                "account": "managedTokenConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "bridgeSettler",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "setManagedTokenBufferSettings",
       "docs": [
         "Boss-only per-mint BUFFER policy update after settling the previous settings."
@@ -12660,6 +12740,173 @@ export type Onreapp = {
         }
       ],
       "args": []
+    },
+    {
+      "name": "settleManagedTokenBufferForBridge",
+      "docs": [
+        "Per-mint BUFFER settlement signed by the mint's configured bridge settler (a",
+        "bridge pool's signer PDA, by CPI) before every bridge mint or burn.",
+        "`supply_change` is the mint or burn the pool makes right after; the next",
+        "accrual starts from the supply after it."
+      ],
+      "discriminator": [
+        137,
+        254,
+        248,
+        66,
+        60,
+        73,
+        130,
+        240
+      ],
+      "accounts": [
+        {
+          "name": "settler",
+          "signer": true
+        },
+        {
+          "name": "bufferAccounts",
+          "accounts": [
+            {
+              "name": "state",
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      115,
+                      116,
+                      97,
+                      116,
+                      101
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "managedToken",
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      109,
+                      97,
+                      110,
+                      97,
+                      103,
+                      101,
+                      100,
+                      95,
+                      116,
+                      111,
+                      107,
+                      101,
+                      110
+                    ]
+                  },
+                  {
+                    "kind": "account",
+                    "path": "managedMint"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "managedMint",
+              "docs": [
+                "Program control in the configured direct or multisig mode is checked before accrual."
+              ],
+              "writable": true
+            },
+            {
+              "name": "mintAuthority",
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      109,
+                      105,
+                      110,
+                      116,
+                      95,
+                      97,
+                      117,
+                      116,
+                      104,
+                      111,
+                      114,
+                      105,
+                      116,
+                      121
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "mintMultisig",
+              "docs": [
+                "equal it; omitted for direct PDA minting. See `utils::program_minter`."
+              ],
+              "optional": true
+            },
+            {
+              "name": "tokenProgram"
+            },
+            {
+              "name": "bufferState",
+              "docs": [
+                "and embedded mint. Standalone operations require initialized state."
+              ],
+              "writable": true
+            },
+            {
+              "name": "bufferPricer",
+              "docs": [
+                "Canonical USD instance-zero Pricer driving accrual and reporting valuation."
+              ],
+              "optional": true
+            },
+            {
+              "name": "reserveToken",
+              "writable": true
+            },
+            {
+              "name": "managementToken",
+              "writable": true
+            },
+            {
+              "name": "performanceToken",
+              "writable": true
+            }
+          ]
+        },
+        {
+          "name": "marketStats",
+          "writable": true
+        },
+        {
+          "name": "legacyMarketStats",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "supplyExclusions"
+        }
+      ],
+      "args": [
+        {
+          "name": "supplyChange",
+          "type": {
+            "defined": {
+              "name": "bridgeSupplyChange"
+            }
+          }
+        }
+      ]
     },
     {
       "name": "switchOnycBufferToPerMint",
@@ -17319,6 +17566,19 @@ export type Onreapp = {
       ]
     },
     {
+      "name": "managedTokenBridgeSettlerSetEvent",
+      "discriminator": [
+        10,
+        134,
+        42,
+        29,
+        29,
+        145,
+        243,
+        62
+      ]
+    },
+    {
       "name": "managedTokenBufferAccruedEvent",
       "discriminator": [
         109,
@@ -19050,6 +19310,11 @@ export type Onreapp = {
       "code": 6171,
       "name": "offerNotWhitelisted",
       "msg": "Only Whitelisted offers have a whitelist"
+    },
+    {
+      "code": 6172,
+      "name": "invalidBridgeSettler",
+      "msg": "Signer is not the managed token's configured bridge settler"
     }
   ],
   "types": [
@@ -19323,6 +19588,29 @@ export type Onreapp = {
               "The proposed new boss's public key"
             ],
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bridgeSupplyChange",
+      "docs": [
+        "The supply change a bridge pool makes right after it settles the BUFFER."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "mint",
+            "fields": [
+              "u64"
+            ]
+          },
+          {
+            "name": "burn",
+            "fields": [
+              "u64"
+            ]
           }
         ]
       }
@@ -20231,6 +20519,37 @@ export type Onreapp = {
       }
     },
     {
+      "name": "managedTokenBridgeSettlerSetEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "managedMint",
+            "type": "pubkey"
+          },
+          {
+            "name": "previous",
+            "type": "pubkey"
+          },
+          {
+            "name": "bridgeSettler",
+            "docs": [
+              "Default when bridge settlement was disabled."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
       "name": "managedTokenBufferAccruedEvent",
       "type": {
         "kind": "struct",
@@ -20530,6 +20849,15 @@ export type Onreapp = {
             "type": "pubkey"
           },
           {
+            "name": "bridgeSettler",
+            "docs": [
+              "Bridge pool signer allowed to settle this mint's BUFFER before every bridge mint",
+              "or burn, e.g. a CCIP pool's `[\"ccip_tokenpool_signer\", mint]` PDA. Default means",
+              "no bridge may settle."
+            ],
+            "type": "pubkey"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Zeroed space for fields added by later versions, so existing accounts need",
@@ -20538,7 +20866,7 @@ export type Onreapp = {
             "type": {
               "array": [
                 "u8",
-                128
+                96
               ]
             }
           }

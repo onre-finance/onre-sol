@@ -84,6 +84,7 @@ pub fn recompute_market_stats(
     recompute_market_stats_from_valuation(
         &MarketValuation::from(offer),
         onyc_mint,
+        onyc_mint.supply,
         excluded_balance_amount,
     )
 }
@@ -92,6 +93,7 @@ pub fn recompute_market_stats(
 pub(crate) fn recompute_market_stats_from_valuation(
     valuation: &MarketValuation,
     managed_mint: &InterfaceAccount<Mint>,
+    supply: u64,
     excluded_balance_amount: u64,
 ) -> Result<MarketStatsSnapshot> {
     require_keys_eq!(
@@ -109,7 +111,7 @@ pub(crate) fn recompute_market_stats_from_valuation(
         .adjustment;
 
     let circulating_supply =
-        calculate_circulating_supply(managed_mint.supply, excluded_balance_amount);
+        calculate_circulating_supply(supply, excluded_balance_amount);
     let tvl = calculate_tvl(circulating_supply, nav)?;
 
     Ok(MarketStatsSnapshot {
@@ -165,13 +167,16 @@ pub(crate) type LegacyMarketStatsInit<'a, 'info> = (&'a AccountInfo<'info>, &'a 
 /// supply it. Both use the canonical Pricer valuation, and a singleton that ONyc also
 /// selected is written once. Legacy instructions keep writing the singleton from
 /// `State::main_offer`. With `init`, an uncreated singleton is created; without it,
-/// the singleton is refreshed only once it exists.
+/// the singleton is refreshed only once it exists. `supply` is the mint's total
+/// supply to report: its current supply, except for a bridge settle, which reports
+/// the supply after the mint or burn the bridge pool makes right after it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn refresh_modular_market_stats<'info>(
     program_id: &Pubkey,
     state: &State,
     managed_token: &ManagedTokenConfig,
     managed_mint: &InterfaceAccount<'info, Mint>,
+    supply: u64,
     supply_exclusions: &AccountInfo<'info>,
     market_stats_account: &AccountInfo<'info>,
     legacy_market_stats_account: Option<&AccountInfo<'info>>,
@@ -189,6 +194,7 @@ pub(crate) fn refresh_modular_market_stats<'info>(
             state,
             managed_token,
             managed_mint,
+            supply,
             supply_exclusions,
             market_stats_account,
             &valuation,
@@ -206,6 +212,7 @@ pub(crate) fn refresh_modular_market_stats<'info>(
     let snapshot = recompute_market_stats_from_valuation(
         &valuation()?,
         managed_mint,
+        supply,
         excluded_balance_amount,
     )?;
     store_legacy_market_stats(snapshot, legacy, bump, init, program_id)
@@ -261,6 +268,7 @@ fn refresh_selected_market_stats<'info>(
     state: &State,
     managed_token: &ManagedTokenConfig,
     managed_mint: &InterfaceAccount<'info, Mint>,
+    supply: u64,
     supply_exclusions: &AccountInfo<'info>,
     market_stats_account: &AccountInfo<'info>,
     valuation: impl FnOnce() -> Result<MarketValuation>,
@@ -284,6 +292,7 @@ fn refresh_selected_market_stats<'info>(
     let snapshot = recompute_market_stats_from_valuation(
         &valuation()?,
         managed_mint,
+        supply,
         excluded_balance_amount,
     )?;
     update_market_stats_account(&mut market_stats, snapshot)?;

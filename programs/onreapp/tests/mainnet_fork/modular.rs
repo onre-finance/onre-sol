@@ -3,6 +3,7 @@
 //! order, out of order, or as somebody who must not be able to.
 use super::*;
 use anchor_lang::{InstructionData, ToAccountMetas};
+pub use onreapp::instructions::BridgeSupplyChange;
 use onreapp::instructions::{PropAmmPairState, RedemptionOffer};
 use onreapp::state::CirculatingSupplyExcludedAccounts;
 use onreapp::{accounts, instruction, model::*, utils::ApprovalMessage};
@@ -814,6 +815,36 @@ pub fn settle_managed(fork: &Fork, worker: &Pubkey) -> Instruction {
             supply_exclusions: exclusions(&ONYC),
         },
         instruction::SettleManagedTokenBuffer {},
+    )
+}
+
+pub fn settle_managed_for_bridge(
+    fork: &Fork,
+    settler: &Pubkey,
+    supply_change: BridgeSupplyChange,
+) -> Instruction {
+    ix(
+        accounts::SettleManagedTokenBufferForBridge {
+            settler: *settler,
+            buffer_accounts: managed_buffer_accounts(fork),
+            market_stats: selected_stats(fork),
+            legacy_market_stats: Some(legacy_stats()),
+            supply_exclusions: exclusions(&ONYC),
+        },
+        instruction::SettleManagedTokenBufferForBridge { supply_change },
+    )
+}
+
+pub fn set_bridge_settler(boss: &Pubkey, bridge_settler: &Pubkey) -> Instruction {
+    ix(
+        accounts::SetManagedTokenBridgeSettler {
+            managed_token: managed(&ONYC),
+            state: find_state_pda().0,
+            boss: *boss,
+        },
+        instruction::SetManagedTokenBridgeSettler {
+            bridge_settler: *bridge_settler,
+        },
     )
 }
 

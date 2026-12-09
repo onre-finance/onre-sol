@@ -86,6 +86,7 @@ pub fn refresh_managed_token_market_stats(
         &a.state,
         &a.managed_token,
         &a.managed_mint,
+        a.managed_mint.supply,
         &a.supply_exclusions,
         &a.market_stats,
         legacy.as_ref(),
