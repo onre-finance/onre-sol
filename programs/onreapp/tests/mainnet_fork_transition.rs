@@ -1741,3 +1741,112 @@ fn every_modular_setting_can_be_changed_and_takes_effect() {
         assert_eq!(world.fork.balance(&b, &USDC), before + held);
     }
 }
+
+#[test]
+fn a_bridge_settle_starts_the_next_accrual_from_the_supply_after_the_bridge_change() {
+    // A bridge pool settles, then mints or burns outside the program. The settle
+    // takes that change, so the next interval accrues on the supply after it.
+    let mut world = accruing(Stage::Switched);
+    let worker = world.worker();
+    let ccip = world.ccip.insecure_clone();
+    world.boss_each(vec![set_bridge_settler(&world.boss().pubkey(), &ccip.pubkey())]);
+    world.fork.advance(86_400);
+    let baseline = |fork: &Fork| fork.read::<ManagedTokenBufferState>(&buffer(&ONYC));
+    let bridged = 1_000_000_000_000;
+
+    // What 30 days accrue after each kind of settle at the same moment.
+    let accrued_after = |world: &World, settle: &dyn Fn(&Fork) -> (Instruction, Keypair)| {
+        let mut world = world.copy();
+        let (instruction, signer) = settle(&world.fork);
+        world.fork.must_v0(&[instruction], &[&signer]);
+        let supply = world.fork.supply(&ONYC);
+        let state = baseline(&world.fork);
+        world.fork.advance(30 * 86_400);
+        let instruction = settle_managed(&world.fork, &worker.pubkey());
+        world.fork.must_v0(&[instruction], &[&worker]);
+        (supply, state, world.fork.supply(&ONYC) - supply)
+    };
+    let bridge = |change: BridgeSupplyChange| {
+        let ccip = ccip.insecure_clone();
+        move |fork: &Fork| {
+            (
+                settle_managed_for_bridge(fork, &ccip.pubkey(), change),
+                ccip.insecure_clone(),
+            )
+        }
+    };
+
+    let (supply, state, plain) = accrued_after(&world, &|fork: &Fork| {
+        (
+            settle_managed(fork, &worker.pubkey()),
+            worker.insecure_clone(),
+        )
+    });
+    assert_eq!(state.previous_supply, supply);
+    assert!(plain > 0, "the BUFFER accrues");
+
+    let (minted_supply, state, after_mint) =
+        accrued_after(&world, &bridge(BridgeSupplyChange::Mint(bridged)));
+    assert_eq!(minted_supply, supply, "the settle itself mints the same");
+    assert_eq!(state.previous_supply, supply + bridged);
+    assert_eq!(state.last_accrual_timestamp, world.fork.now());
+    assert!(after_mint > plain, "a bridge mint accrues from the settle on");
+
+    let (_, state, after_burn) =
+        accrued_after(&world, &bridge(BridgeSupplyChange::Burn(bridged)));
+    assert_eq!(state.previous_supply, supply - bridged);
+    assert!(after_burn < plain, "bridged-out ONyc stops accruing");
+
+    // Accrual is linear in supply. `plain` is already rounded, so scaling it can be
+    // off by the scale factor in base units.
+    let expected = |supply_with: u64| (plain as u128 * supply_with as u128 / supply as u128) as u64;
+    let tolerance = |supply_with: u64| supply_with.div_ceil(supply) + 1;
+    assert!(after_mint.abs_diff(expected(supply + bridged)) <= tolerance(supply + bridged));
+    assert!(after_burn.abs_diff(expected(supply - bridged)) <= tolerance(supply - bridged));
+
+    // No change leaves the baseline at the supply, and a burn above supply fails.
+    let (_, state, unchanged) = accrued_after(&world, &bridge(BridgeSupplyChange::Mint(0)));
+    assert_eq!((state.previous_supply, unchanged), (supply, plain));
+    let too_much = settle_managed_for_bridge(
+        &world.fork,
+        &ccip.pubkey(),
+        BridgeSupplyChange::Burn(u64::MAX),
+    );
+    assert!(world
+        .fork
+        .send_v0(&[too_much], &[&ccip])
+        .is(OnreError::MathOverflow));
+}
+
+#[test]
+fn a_bridge_settle_reports_the_supply_after_the_bridge_change_in_the_market_stats() {
+    // The pool mints or burns right after the settle, so the stats the settle
+    // writes already count that change, as a refresh after it would.
+    let mut world = accruing(Stage::Switched);
+    let ccip = world.ccip.insecure_clone();
+    world.boss_each(vec![set_bridge_settler(&world.boss().pubkey(), &ccip.pubkey())]);
+    world.fork.advance(86_400);
+    let bridged = 1_000_000_000_000;
+
+    for (change, sign) in [
+        (BridgeSupplyChange::Mint(bridged), 1_i128),
+        (BridgeSupplyChange::Burn(bridged), -1),
+        (BridgeSupplyChange::Mint(0), 0),
+    ] {
+        let mut world = world.copy();
+        let instruction = settle_managed_for_bridge(&world.fork, &ccip.pubkey(), change);
+        world.fork.must_v0(&[instruction], &[&ccip]);
+        let supply = world.fork.supply(&ONYC);
+        let after = (supply as i128 + sign * bridged as i128) as u64;
+        let stats = stats(&world.fork);
+        let price = pricer_price(&world.fork);
+        let circulating = after - excluded_balance(&world.fork);
+        assert_eq!(stats.circulating_supply, circulating, "{change:?}: circulating");
+        assert_eq!(
+            stats.tvl as u128,
+            circulating as u128 * price as u128 / 1_000_000_000,
+            "{change:?}: TVL"
+        );
+        assert_eq!(stats.nav, price, "{change:?}: NAV");
+    }
+}

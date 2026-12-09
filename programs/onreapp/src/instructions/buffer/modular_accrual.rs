@@ -1,3 +1,4 @@
+use crate::instructions::managed_buffer::BridgeSupplyChange;
 use crate::{
     constants::seeds,
     instructions::{
@@ -201,6 +202,28 @@ pub(crate) fn store_post_supply(program_id: &Pubkey, a: &BufferContext, now: i64
     buffer.previous_supply = a.managed_mint.supply;
     buffer.last_accrual_timestamp = now;
     store_pda_account(a.buffer_state, &buffer)
+}
+
+/// Baseline for a supply change the caller makes right after this instruction
+/// returns: the current supply plus or minus that change. Per-mint BUFFER only.
+/// Returns that supply.
+pub(crate) fn store_supply_after_bridge(
+    program_id: &Pubkey,
+    a: &BufferContext,
+    change: BridgeSupplyChange,
+    now: i64,
+) -> Result<u64> {
+    let mut buffer = load_buffer(program_id, a)?;
+    let supply = a.managed_mint.supply;
+    let supply_after = match change {
+        BridgeSupplyChange::Mint(amount) => supply.checked_add(amount),
+        BridgeSupplyChange::Burn(amount) => supply.checked_sub(amount),
+    }
+    .ok_or(OnreError::MathOverflow)?;
+    buffer.previous_supply = supply_after;
+    buffer.last_accrual_timestamp = now;
+    store_pda_account(a.buffer_state, &buffer)?;
+    Ok(supply_after)
 }
 
 /// ONyc before the switch: accrue the legacy singleton with the canonical Pricer's

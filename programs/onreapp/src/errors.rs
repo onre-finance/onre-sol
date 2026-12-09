@@ -350,4 +350,6 @@ pub enum OnreError {
     NotWhitelisted,
     #[msg("Only Whitelisted offers have a whitelist")]
     OfferNotWhitelisted,
+    #[msg("Signer is not the managed token's configured bridge settler")]
+    InvalidBridgeSettler,
 }

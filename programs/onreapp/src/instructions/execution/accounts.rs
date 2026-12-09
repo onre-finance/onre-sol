@@ -222,6 +222,7 @@ pub struct TakeOfferCustodyAccounts<'info> {
     #[account(mut)]
     pub source_token_out: Option<UncheckedAccount<'info>>,
 
+    // TODO: Check if the account is omitted and it is set in the offer config, dowe actually care?
     /// CHECK: Exact configured input custody; validates identity and refill policy.
     pub destination_vault: Option<UncheckedAccount<'info>>,
 
