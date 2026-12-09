@@ -1,0 +1,148 @@
+# OnRe CCIP BurnMint pool
+
+Chainlink's Solana `burnmint-token-pool`, forked from
+[smartcontractkit/chainlink-ccip-solana](https://github.com/smartcontractkit/chainlink-ccip-solana)
+at `0d006df653df8e42b432fca13e93c33409ed6a5d` (tag `contracts/v2.1.1`,
+`contracts/programs/burnmint-token-pool`).
+The only change is that it settles the mint's onreapp per-mint BUFFER right before every
+mint and burn, the same way the EVM `ManagedToken` notifies its BUFFER controller before each `mint`
+and `burn`. The EVM side needs no custom pool: a standard Chainlink BurnMint pool with
+mint and burn roles on `ManagedToken` already triggers the controller.
+
+This is a separate Cargo workspace on upstream's Anchor 1.1 / Solana 3. That keeps the
+diff against the audited upstream program small. `base-token-pool`, `rmn_remote`,
+`ccip_common` and `build_commit` are git dependencies pinned to the same commit, and
+`Cargo.lock` started as upstream's.
+
+## Diff against upstream
+
+- `src/onre.rs` (new): `settle_buffer`, a CPI to onreapp's
+  `settle_managed_token_buffer_for_bridge` that the pool signer PDA signs. It passes
+  the amount the pool is about to mint or burn. onreapp accrues BUFFER on the supply
+  before that change and starts the next accrual from the supply after it.
+- The four mint and burn instructions call `onre::settle_buffer` after CCIP validation
+  and before the supply changes. The v2 burn passes the amount after the pool's fee,
+  which is what it burns:
+  - `operations_v1/mint_tokens.rs` (`release_or_mint_tokens`);
+  - `operations_v1/burn_tokens.rs` (`lock_or_burn_tokens`);
+  - `operations_v2/mint_v2/processor.rs` (`release_or_mint_tokens_v2`);
+  - `operations_v2/burn_v2/processor.rs` (`lock_or_burn_tokens_v2`).
+
+  The two burn instructions gain an explicit `'info` lifetime on their `Context`, here
+  and in `src/lib.rs`, so they can forward `remaining_accounts`. The ABI is unchanged.
+- `Cargo.toml`: version `2.1.1-onre.1`, which `type_version` reports. The
+  `onre-devnet-test` and `onre-devnet-dev` features pick the onreapp deployment to CPI;
+  without a feature it is mainnet prod. `sha2` is a dev-dependency for the
+  discriminator test.
+
+Settlement is mandatory. Without the settlement accounts, every bridge mint and burn
+fails. It also fails when onreapp rejects the settlement, for example:
+- onreapp's kill switch is on;
+- the managed token is disabled;
+- the bridge settler is unset;
+- ONyc has not yet made the one-way per-mint BUFFER switch.
+
+## Pool interface: v1 only
+
+2.1.1 has two sets of mint and burn instructions, and the token admin registry's
+`set_pool_interface_implementation` picks which one CCIP calls:
+
+| Registry setting | CCIP calls | Extra accounts come from |
+|---|---|---|
+| interface 1, `NoResolution` (the default) | `lock_or_burn_tokens`, `release_or_mint_tokens` | the pool's lookup table, entries 10 and up |
+| interface 2, `WithoutExtendedLookupTable` | the `_v2` instructions on 2.0 lanes | the pool's `nested_resolve_accounts_start` |
+
+Keep the registry on interface 1. The pool then works on 1.6 and 2.0 lanes and gets the
+settlement accounts from its lookup table, as described below.
+
+The `_v2` instructions also settle, but the resolver is unchanged from upstream and
+does not return the settlement accounts, and 2.0 lanes do not forward the lookup
+table's extra entries to a v2 pool. On interface 2, a 2.0-lane mint or burn built from
+the resolver's output would therefore fail with `MissingSettlementAccounts`. It only
+succeeds if the client adds the settlement accounts itself. Using the v2 features (CCVs, pool
+fees, faster-than-finality limits) needs the resolver extended to return the
+settlement accounts.
+
+## Build
+
+Built for sBPFv3, as upstream builds (`contracts/scripts/verify_build.sh`):
+
+```bash
+cd ccip
+cargo test -p burnmint-token-pool --lib                    # upstream's tests and onre.rs
+cargo build-sbf --manifest-path programs/burnmint-token-pool/Cargo.toml \
+  --arch v3 --tools-version v1.57 --sbf-out-dir target/deploy \
+  --features onre-devnet-test -- --locked                  # or onre-devnet-dev; none = prod
+```
+
+- Upstream builds releases with `solana-verify` on the Solana 4.3.0 image. The local
+  build above was run with `cargo-build-sbf` 4.1.0 and platform-tools v1.57.
+- `cargo-build-sbf` 4.1.0 can fail with `invalid toolchain name` when rustup has a
+  platform-tools toolchain linked for another version. Running `cargo-build-sbf`
+  directly with `RUSTUP_HOME` set to an empty directory avoids it.
+- `ethnum` is 1.5.3 instead of upstream's 1.5.2, which no longer compiles on the host's
+  Rust. Upstream's other lockfile versions are kept.
+
+Before the first deployment, put the program keypair's address in `declare_id!`
+(`src/lib.rs`) and `Anchor.toml`, and rebuild. The upstream id is still in place.
+`cargo build-sbf` generates `target/deploy/burnmint_token_pool-keypair.json` on its
+first build.
+
+## On-chain setup
+
+### onreapp (boss)
+
+1. The managed mint has an initialized per-mint BUFFER.
+2. `set_managed_token_bridge_settler(pool_signer)`, where
+   `pool_signer = PDA(["ccip_tokenpool_signer", mint], pool_program)`.
+3. Mint authority is a 1-of-2 SPL multisig `[onreapp mint_authority PDA, pool_signer]`:
+   - create it with the mint's token program;
+   - move mint authority to it;
+   - `enable_managed_token_mint_multisig`.
+
+   The pool's own `transfer_mint_authority_to_multisig` only checks that the pool
+   signer can meet the multisig's threshold. It does not check for the onreapp PDA, so
+   a multisig with another cosigner passes the pool and then fails onreapp's
+   `enable_managed_token_mint_multisig`.
+
+### CCIP
+
+The pool's lookup table is upstream's 10 required entries, then 15 OnRe entries. With
+the registry on interface 1, CCIP forwards entries 10 and up to the pool as remaining
+accounts. The pool looks for the first onreapp program among them and takes the 14
+accounts after it, so the run must be the first place the onreapp program appears
+among the extra entries.
+
+| LUT index | account | writable |
+|---|---|---|
+| 10 | onreapp program | no |
+| 11 | onreapp `state` | no |
+| 12 | `managed_token` (`["managed_token", mint]`) | no |
+| 13 | mint | yes |
+| 14 | onreapp `mint_authority` PDA | no |
+| 15 | mint multisig | no |
+| 16 | token program | no |
+| 17 | `buffer_state` (`["buffer", mint]`) | yes |
+| 18 | canonical USD Pricer (instance 0) | no |
+| 19 | per-mint BUFFER reserve ATA | yes |
+| 20 | per-mint management-fee ATA | yes |
+| 21 | per-mint performance-fee ATA | yes |
+| 22 | selected `market_stats`; any writable account if none is selected | yes |
+| 23 | legacy `["market_stats"]` for ONyc; otherwise the onreapp program id (= `None`) | yes for ONyc |
+| 24 | `["supply_exclusions", mint]` | no |
+
+Set these writable bits in the token admin registry, along with upstream's.
+
+## Unverified
+
+- **End-to-end.** The onreapp side has LiteSVM tests. The pool's CPI is checked only by
+  compilation and the discriminator test. The account order and writability come from
+  onreapp's IDL. The Solana Devnet ↔ Base Sepolia round trip is the end-to-end check.
+- **Compute.** Each inbound message now also pays for BUFFER accrual and the market-stats
+  refresh. Check that the destination gas / compute configured for this token on
+  Solana-bound lanes covers it. Otherwise executions fail and need manual execution.
+- **CPI depth.** Offramp or router (1) → pool (2) → onreapp (3) → token program (4).
+  This fits Solana's limit, with nothing to spare.
+- **The v2 instructions.** They settle too, but nothing delivers them the settlement
+  accounts yet (see "Pool interface: v1 only").
+- **Account locks.** The execute transaction locks 15 more accounts, minus duplicates.

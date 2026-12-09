@@ -1,0 +1,21 @@
+# Separate workspace: the CCIP pool fork stays on upstream's Anchor 1.1 / Solana 3
+# so its diff against Chainlink's audited BurnMint pool stays minimal. See README.md.
+[workspace]
+resolver = "2"
+members = ["programs/*"]
+
+# Same versions and features as upstream's workspace at contracts/v2.1.1.
+[workspace.dependencies]
+anchor-lang = { version = "1.1.2", features = ["init-if-needed", "event-cpi"] }
+anchor-spl = "1.1.2"
+
+[profile.dev]
+overflow-checks = true
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+[profile.test]
+overflow-checks = true
