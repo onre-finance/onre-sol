@@ -433,6 +433,16 @@ pub mod onreapp {
         configuration::update_prop_amm_config(ctx, config)
     }
 
+    /// Sets a modular Prop AMM state's cadence start shift for both directions (`u0 max`,
+    /// scale 10_000, at most 10_000, starting haircut below 100%; 0 disables it),
+    /// keeping its config and pressure; boss only.
+    pub fn set_prop_amm_cadence_u0_max(
+        ctx: Context<SetPropAmmCadenceU0Max>,
+        cadence_u0_max_scaled: u32,
+    ) -> Result<()> {
+        configuration::set_prop_amm_cadence_u0_max(ctx, cadence_u0_max_scaled)
+    }
+
     /// Clears the managed token's MarketStats selection; boss only.
     pub fn unset_managed_token_market_stats(
         ctx: Context<UnsetManagedTokenMarketStats>,

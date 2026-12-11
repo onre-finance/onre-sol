@@ -383,6 +383,144 @@ fn boss_replaces_prop_amm_config_and_unsets_market_stats() {
     assert_eq!(report.last_updated_at, 0);
 }
 
+pub(super) fn set_cadence_u0_max_ix(pair: Pubkey, boss: Pubkey, value: u32) -> Instruction {
+    ix(
+        accounts::SetPropAmmCadenceU0Max {
+            prop_amm_state: pair,
+            state: find_state_pda().0,
+            boss,
+        },
+        instruction::SetPropAmmCadenceU0Max {
+            cadence_u0_max_scaled: value,
+        },
+    )
+}
+
+#[test]
+fn boss_sets_prop_amm_cadence_u0_max_within_bounds() {
+    use onreapp::instructions::PropAmmCadenceU0MaxSetEvent;
+    let mut f = Fixture::new(false, false);
+    f.create_route(
+        OfferDirection::ManagedToAsset,
+        OfferMode::Permissionless,
+        QuoterKind::PropAmm,
+        true,
+    );
+    let pair = read::<OfferConfig>(&f.svm, f.offer).pressure_state;
+    assert_eq!(read::<PropAmmState>(&f.svm, pair).cadence_u0_max_scaled, 0);
+    let before = f.svm.get_account(&pair).unwrap().data;
+    let boss = f.boss.pubkey();
+
+    let rogue = Keypair::new();
+    f.svm.airdrop(&rogue.pubkey(), INITIAL_LAMPORTS).unwrap();
+    let instruction = set_cadence_u0_max_ix(pair, rogue.pubkey(), 1_000);
+    expect_error(
+        send(&mut f.svm, &[instruction], &[&rogue]),
+        OnreError::InvalidBoss,
+    );
+    for (value, error) in [
+        (0, OnreError::NoChange),
+        (10_001, OnreError::InvalidAmount),
+        (u32::MAX, OnreError::InvalidAmount),
+    ] {
+        let instruction = set_cadence_u0_max_ix(pair, boss, value);
+        expect_error(boss_send(&mut f, instruction), error);
+    }
+    assert_eq!(read::<PropAmmState>(&f.svm, pair).cadence_u0_max_scaled, 0);
+
+    let mut previous = 0;
+    for value in [1_000, 10_000, 0] {
+        let instruction = set_cadence_u0_max_ix(pair, boss, value);
+        let result = boss_send(&mut f, instruction).unwrap();
+        let event: PropAmmCadenceU0MaxSetEvent = emitted(&result);
+        assert_eq!(
+            (
+                event.boss,
+                event.prop_amm_state,
+                event.previous,
+                event.cadence_u0_max_scaled,
+                event.timestamp
+            ),
+            (boss, pair, previous, value, get_clock_time(&f.svm) as i64)
+        );
+        assert_eq!(
+            read::<PropAmmState>(&f.svm, pair).cadence_u0_max_scaled,
+            value
+        );
+        // Only its four bytes change; config, pair, pressure and reserve stay.
+        let after = f.svm.get_account(&pair).unwrap().data;
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[211..215], value.to_le_bytes());
+        assert_eq!(
+            (&after[..211], &after[215..]),
+            (&before[..211], &before[215..])
+        );
+        let instruction = set_cadence_u0_max_ix(pair, boss, value);
+        expect_error(boss_send(&mut f, instruction), OnreError::NoChange);
+        previous = value;
+    }
+}
+
+/// Neither setter may make the starting haircut at full cadence, `E(u0 max) × y / 3`,
+/// reach 100%; with u0 max 0, `update_prop_amm_config` accepts as before.
+#[test]
+fn cadence_start_shift_cannot_reach_a_full_starting_haircut() {
+    let mut f = Fixture::new(false, false);
+    f.create_route(
+        OfferDirection::ManagedToAsset,
+        OfferMode::Permissionless,
+        QuoterKind::PropAmm,
+        true,
+    );
+    let pair = read::<OfferConfig>(&f.svm, f.offer).pressure_state;
+    let boss = f.boss.pubkey();
+    let update = |config: PropAmmConfig| {
+        ix(
+            accounts::UpdatePropAmmConfig {
+                prop_amm_state: pair,
+                state: find_state_pda().0,
+                boss,
+            },
+            instruction::UpdatePropAmmConfig { config },
+        )
+    };
+    let config = read::<PropAmmState>(&f.svm, pair).config;
+    let with_wave = |wave| PropAmmConfig {
+        cadence_wave_scaled: wave,
+        ..config
+    };
+    let set = |f: &mut Fixture, value: u32| {
+        boss_send(f, set_cadence_u0_max_ix(pair, boss, value)).unwrap();
+    };
+    let reject = |f: &mut Fixture, instruction: Instruction| {
+        let before = f.svm.get_account(&pair).unwrap().data;
+        expect_error(boss_send(f, instruction), OnreError::InvalidAmount);
+        assert_eq!(f.svm.get_account(&pair).unwrap().data, before);
+    };
+
+    // Largest wave, 5.0: E(u0 max) < 0.6 holds up to 0.1578 (E = 0.59983).
+    boss_send(&mut f, update(with_wave(50_000))).unwrap();
+    for value in [1_579, 1_600, 10_000] {
+        reject(&mut f, set_cadence_u0_max_ix(pair, boss, value));
+    }
+    set(&mut f, 1_578);
+    // A smaller wave accepts more, up to u0 max 1.0 below wave 3.0.
+    boss_send(&mut f, update(with_wave(10_000))).unwrap();
+    set(&mut f, 10_000);
+    // Raising the wave is checked against the stored u0 max: E(1) × 3.0 / 3 = 100%.
+    reject(&mut f, update(with_wave(30_000)));
+    reject(&mut f, update(with_wave(50_000)));
+    boss_send(&mut f, update(with_wave(29_000))).unwrap();
+    // With u0 max 0 the same config is accepted.
+    set(&mut f, 0);
+    boss_send(&mut f, update(with_wave(50_000))).unwrap();
+    let state: PropAmmState = read(&f.svm, pair);
+    assert_eq!(
+        (state.config, state.cadence_u0_max_scaled),
+        (with_wave(50_000), 0)
+    );
+}
+
 #[test]
 fn boss_replaces_offer_components_including_the_pricer_instance() {
     let mut f = Fixture::new(false, false);

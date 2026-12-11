@@ -80,6 +80,7 @@ pub(super) fn quote(
     )
     .map_err(overflow)?;
     let mut wave = 0;
+    let mut shift = 0;
     if epoch(state, now)?.is_current() {
         require!(state.config.cadence_threshold > 0, OnreError::InvalidAmount);
         let count = match direction {
@@ -89,8 +90,16 @@ pub(super) fn quote(
         let ramp = (count as u128 * CADENCE_SCALE / state.config.cadence_threshold as u128)
             .min(CADENCE_SCALE);
         wave = state.config.cadence_wave_scaled as u128 * ramp / CADENCE_SCALE;
+        shift = hard_wall::cadence_start_shift_scaled(
+            state.cadence_u0_max_scaled,
+            count,
+            state.config.cadence_threshold,
+        )
+        .map_err(overflow)?;
     }
-    let cadence = hard_wall::cadence_haircut_scaled(utilization, wave).map_err(overflow)?;
+    // A zero shift is exactly the unshifted `cadence_haircut_scaled`.
+    let cadence =
+        hard_wall::cadence_haircut_shifted_scaled(utilization, wave, shift).map_err(overflow)?;
     let factor = HARD_WALL_SCALE.saturating_sub(base.max(cadence));
     let out = (raw_output as u128 * factor / HARD_WALL_SCALE) as u64;
     require!(out > 0, OnreError::InvalidAmount);
@@ -180,7 +189,8 @@ mod tests {
             epoch_start: 100,
             current_sell_trade_count: 2,
             bump: 0,
-            reserved: [0; 128],
+            cadence_u0_max_scaled: 0,
+            reserved: [0; 124],
         }
     }
 
@@ -350,5 +360,298 @@ mod tests {
             effective_volume(&s, OfferDirection::ManagedToAsset, 0, 100).unwrap(),
             u128::MAX
         );
+    }
+
+    /// `quote` as it was before the cadence start shift (ONR-65).
+    fn unshifted_quote(
+        state: &PropAmmState,
+        direction: OfferDirection,
+        asset_value: u64,
+        raw_output: u64,
+        actual: u64,
+        hard_wall: u64,
+        now: i64,
+    ) -> Result<u64> {
+        require!(
+            actual > 0 && hard_wall > 0 && asset_value <= actual,
+            OnreError::InsufficientBalance
+        );
+        let volume = effective_volume(state, direction, asset_value, now)?;
+        let wall = hard_wall::wall_position(actual, volume, state.config.wall_sensitivity_scaled)
+            .map_err(overflow)?
+            .min(hard_wall);
+        let utilization = asset_value as u128 * HARD_WALL_SCALE / wall as u128;
+        let base = hard_wall::curve_haircut_scaled(
+            utilization,
+            state.config.curve_peg_haircut_bps,
+            state.config.curve_exponent_scaled,
+        )
+        .map_err(overflow)?;
+        let mut wave = 0;
+        if epoch(state, now)?.is_current() {
+            require!(state.config.cadence_threshold > 0, OnreError::InvalidAmount);
+            let count = match direction {
+                OfferDirection::AssetToManaged => state.current_buy_trade_count,
+                OfferDirection::ManagedToAsset => state.current_sell_trade_count,
+            };
+            let ramp = (count as u128 * CADENCE_SCALE / state.config.cadence_threshold as u128)
+                .min(CADENCE_SCALE);
+            wave = state.config.cadence_wave_scaled as u128 * ramp / CADENCE_SCALE;
+        }
+        let cadence = hard_wall::cadence_haircut_scaled(utilization, wave).map_err(overflow)?;
+        let factor = HARD_WALL_SCALE.saturating_sub(base.max(cadence));
+        let out = (raw_output as u128 * factor / HARD_WALL_SCALE) as u64;
+        require!(out > 0, OnreError::InvalidAmount);
+        Ok(out)
+    }
+
+    /// A quote's output, or its error code, so that failures compare too.
+    fn code(result: Result<u64>) -> std::result::Result<u64, u32> {
+        result.map_err(|error| match error {
+            Error::AnchorError(error) => error.error_code_number,
+            Error::ProgramError(_) => 0,
+        })
+    }
+
+    /// The issue's model: threshold 500, wave y 0.1, `sell_count` prior sells, no volume.
+    fn shifted(u0_max: u32, sell_count: u32) -> PropAmmState {
+        let mut s = state();
+        s.config.cadence_threshold = 500;
+        s.config.cadence_wave_scaled = 1_000;
+        s.current_sell_value_stable = 0;
+        s.previous_net_sell_value_stable = 0;
+        s.current_sell_trade_count = sell_count;
+        s.cadence_u0_max_scaled = u0_max;
+        s
+    }
+
+    /// Haircut (scale `HARD_WALL_SCALE`) of a near-zero trade: its utilization
+    /// floors to zero, so the base curve and the unshifted wave charge nothing.
+    fn starting_haircut(s: &PropAmmState, direction: OfferDirection, now: i64) -> u128 {
+        let actual = 1_000_000_000_000_000_000;
+        let out = quote(s, direction, 1, HARD_WALL_SCALE as u64, actual, actual, now).unwrap();
+        HARD_WALL_SCALE - out as u128
+    }
+
+    /// `s` with `count` prior trades of `direction` in the current epoch.
+    fn with_count(mut s: PropAmmState, direction: OfferDirection, count: u32) -> PropAmmState {
+        match direction {
+            OfferDirection::AssetToManaged => s.current_buy_trade_count = count,
+            OfferDirection::ManagedToAsset => s.current_sell_trade_count = count,
+        }
+        s
+    }
+
+    fn opposite(direction: OfferDirection) -> OfferDirection {
+        match direction {
+            OfferDirection::AssetToManaged => OfferDirection::ManagedToAsset,
+            OfferDirection::ManagedToAsset => OfferDirection::AssetToManaged,
+        }
+    }
+
+    const DIRECTIONS: [OfferDirection; 2] = [
+        OfferDirection::AssetToManaged,
+        OfferDirection::ManagedToAsset,
+    ];
+
+    #[test]
+    fn zero_u0_max_zero_prior_trades_and_next_epoch_quote_exactly_as_before() {
+        for u0_max in [0, 1, 1_000, 10_000] {
+            for count in [0, 1, 2, 7, 250, 499, 500, 1_000] {
+                for now in [-1, 100, 150, 199, 200, 250, 300] {
+                    // The last two rows fail: zero output, and more than the liquidity.
+                    for (value, actual, raw) in [
+                        (1, 1_000_000, 1_000_000_000),
+                        (50, 1_000, 1_000_000_000),
+                        (100_000, 1_000_000, 1_000_000_000),
+                        (900_000, 1_000_000, 1_000_000_000),
+                        (100_000, 1_000_000, 0),
+                        (1_000_001, 1_000_000, 1_000_000_000),
+                    ] {
+                        for direction in [
+                            OfferDirection::AssetToManaged,
+                            OfferDirection::ManagedToAsset,
+                        ] {
+                            // The other direction's count is busy and must not leak.
+                            let mut s = with_count(state(), opposite(direction), 500);
+                            s = with_count(s, direction, count);
+                            s.config.cadence_threshold = 500;
+                            s.cadence_u0_max_scaled = u0_max;
+                            let new = code(quote(&s, direction, value, raw, actual, actual, now));
+                            let old = code(unshifted_quote(
+                                &s, direction, value, raw, actual, actual, now,
+                            ));
+                            let unchanged = u0_max == 0 || count == 0 || !(100..200).contains(&now);
+                            match (new, old) {
+                                (Ok(new), Ok(old)) if !unchanged => assert!(new <= old),
+                                (new, old) => assert_eq!(new, old),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`shifted`] with the `count` prior trades in `direction` and none in the other.
+    fn busy(u0_max: u32, direction: OfferDirection, count: u32) -> PropAmmState {
+        with_count(shifted(u0_max, 0), direction, count)
+    }
+
+    #[test]
+    fn starting_haircut_matches_the_model_and_ramps_to_the_threshold() {
+        for direction in DIRECTIONS {
+            let start =
+                |u0_max, count| starting_haircut(&busy(u0_max, direction, count), direction, 100);
+            // ONR-65 model, u0 max 0.10: 0.4938% after 250 of 500 trades, 1.5686% after 500.
+            let (at_250, at_500) = (start(1_000, 250), start(1_000, 500));
+            assert_eq!(at_250, 4_938_271_604);
+            assert_eq!(at_500, 15_686_274_509);
+            let percent = |h: u128| format!("{:.4}", h as f64 * 100.0 / HARD_WALL_SCALE as f64);
+            assert_eq!(
+                (percent(at_250), percent(at_500)),
+                ("0.4938".into(), "1.5686".into())
+            );
+            // Capped at the threshold; nothing without prior trades or without u0 max.
+            assert_eq!(start(1_000, 1_000), at_500);
+            assert_eq!(start(1_000, 0), 0);
+            assert_eq!(start(0, 500), 0);
+            let ramp: Vec<_> = [1, 100, 250, 499, 500]
+                .map(|count| start(1_000, count))
+                .to_vec();
+            assert!(ramp.windows(2).all(|pair| pair[0] < pair[1]));
+            // u0 max 1.0 at the threshold starts at E(1) * y / 3 = 0.1 / 3.
+            assert_eq!(start(10_000, 500), HARD_WALL_SCALE / 30);
+        }
+    }
+
+    #[test]
+    fn no_start_shift_outside_the_current_epoch() {
+        let sell = OfferDirection::ManagedToAsset;
+        assert!(starting_haircut(&shifted(1_000, 500), sell, 199) > 0);
+        for now in [200, 250, 450] {
+            assert_eq!(starting_haircut(&shifted(1_000, 500), sell, now), 0);
+            assert_eq!(
+                quote_sell(&shifted(1_000, 500), 100_000, 1_000_000, 1_000_000, now).unwrap(),
+                quote_sell(&shifted(0, 500), 100_000, 1_000_000, 1_000_000, now).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn each_direction_is_shifted_by_its_own_trade_count() {
+        for busy_side in DIRECTIONS {
+            let quiet = opposite(busy_side);
+            for u0_max in [1_000, 10_000] {
+                // 500 prior trades in one direction, none in the other.
+                let s = busy(u0_max, busy_side, 500);
+                let mut off = s.clone();
+                off.cadence_u0_max_scaled = 0;
+                assert_eq!(
+                    starting_haircut(&s, busy_side, 100),
+                    starting_haircut(&busy(u0_max, quiet, 500), quiet, 100)
+                );
+                assert!(starting_haircut(&s, busy_side, 100) > 0);
+                assert_eq!(starting_haircut(&s, quiet, 100), 0);
+                let trade = |s: &PropAmmState, direction| {
+                    quote(s, direction, 100_000, 100_000, 1_000_000, 1_000_000, 100).unwrap()
+                };
+                assert!(trade(&s, busy_side) < trade(&off, busy_side));
+                assert_eq!(trade(&s, quiet), trade(&off, quiet));
+            }
+        }
+    }
+
+    /// The configuration guard accepts exactly the start shifts whose near-zero trade
+    /// at full cadence still pays out in `quote`, in both directions, for every
+    /// allowed wave; accepted ones also pay out below the threshold.
+    #[test]
+    fn start_shift_guard_matches_quote_at_full_cadence() {
+        use crate::instructions::configuration::set_prop_amm_cadence_u0_max::validate_cadence_start_shift;
+        let mut boundary = Vec::new();
+        for wave in (0..=50_000).step_by(1_000) {
+            let mut largest = None;
+            for u0_max in 0..=10_000 {
+                let mut s = shifted(u0_max, 0);
+                s.config.cadence_wave_scaled = wave;
+                let accepted = validate_cadence_start_shift(&s.config, u0_max).is_ok();
+                if accepted {
+                    largest = Some(u0_max);
+                }
+                // Sampled: every value near the boundary, every 97th elsewhere.
+                let near = largest.is_some_and(|l| u0_max <= l + 2);
+                if !(near || u0_max % 97 == 0 || u0_max == 10_000) {
+                    continue;
+                }
+                for direction in DIRECTIONS {
+                    let actual = 1_000_000_000_000_000_000;
+                    // A raw output of 1e9: an accepted start leaves at least 4e-7 of
+                    // it, and a start that floors to just under 100% leaves nothing.
+                    let raw = 1_000_000_000;
+                    for count in [1, 250, 499, 500, 1_000] {
+                        let s = with_count(s.clone(), direction, count);
+                        let out = quote(&s, direction, 1, raw, actual, actual, 100);
+                        if count >= 500 {
+                            assert_eq!(out.is_ok(), accepted, "wave {wave}, u0 max {u0_max}");
+                        } else if accepted {
+                            assert!(out.unwrap() > 0);
+                        }
+                    }
+                }
+            }
+            boundary.push((wave, largest));
+        }
+        // Rejected only where E(u0 max) × y / 3 reaches 1: y ≥ 3.0, or u0 max ≥ 0.1579
+        // at the largest wave, 5.0 (E(x) < 0.6 needs x < 0.6 / 3.8 = 0.15789...).
+        assert!(boundary
+            .iter()
+            .all(|&(wave, largest)| (wave < 30_000) == (largest == Some(10_000))));
+        assert_eq!(boundary.last(), Some(&(50_000, Some(1_578))));
+        // Exactly 100%: E(0.20) × 4.5 / 3 = 1, though the floored haircut is 1e-12 less.
+        assert_eq!(boundary[45], (45_000, Some(1_999)));
+    }
+
+    /// Asset paid for 10 USDC of sells against 1,000 USDC liquidity after the epoch's
+    /// 500th sell, in `parts` equal sells recorded one by one, and the smallest
+    /// haircut of any part (scale `HARD_WALL_SCALE`).
+    fn split_sell(u0_max: u32, parts: u64) -> (u64, u128) {
+        const LIQUIDITY: u64 = 1_000_000_000;
+        const TOTAL: u64 = 10_000_000;
+        let mut s = shifted(u0_max, 500);
+        let part = TOTAL / parts;
+        let (mut paid, mut least) = (0, u128::MAX);
+        for _ in 0..parts {
+            let actual = LIQUIDITY - paid;
+            let out = quote_sell(&s, part, actual, actual, 100).unwrap();
+            record(&mut s, OfferDirection::ManagedToAsset, part, 100).unwrap();
+            least = least.min((part - out) as u128 * HARD_WALL_SCALE / part as u128);
+            paid += out;
+        }
+        (paid, least)
+    }
+
+    #[test]
+    fn start_shift_charges_every_part_of_a_split_sell() {
+        const TOTAL: u64 = 10_000_000;
+        let (whole_off, _) = split_sell(0, 1);
+        let (split_off, _) = split_sell(0, 20);
+        let (whole_on, _) = split_sell(1_000, 1);
+        let (split_on, least_on) = split_sell(1_000, 20);
+        let haircut = |paid: u64| TOTAL - paid;
+        println!(
+            "haircut on 10 USDC: u0 max 0 whole {} split {}; u0 max 0.10 whole {} split {} \
+             (least part {least_on})",
+            haircut(whole_off),
+            haircut(split_off),
+            haircut(whole_on),
+            haircut(split_on)
+        );
+        // Without the shift, splitting avoids almost all of the cadence haircut.
+        assert!(haircut(split_off) * 10 < haircut(whole_off));
+        // With it, every part pays at least the 1.5686% starting haircut, and
+        // splitting saves little.
+        assert!(least_on >= 15_686_274_509);
+        assert!(haircut(split_on) * 10 >= haircut(whole_on) * 9);
+        assert!(haircut(split_on) > haircut(split_off) * 50);
     }
 }

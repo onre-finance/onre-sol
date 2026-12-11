@@ -28,7 +28,13 @@ pub struct PropAmmState {
     pub current_sell_trade_count: u32,
     pub current_buy_trade_count: u32,
     pub bump: u8,
+    /// Utilization the cadence wave of each direction starts from once that
+    /// direction's trade count has reached `cadence_threshold` (ramped below it).
+    /// Scale 10_000 (10_000 = utilization 1.0, at most 10_000); a utilization, not
+    /// basis points of haircut. 0 disables the shift. Taken from the front of
+    /// `reserved`, so earlier accounts read 0 and no other field moves.
+    pub cadence_u0_max_scaled: u32,
     /// Zeroed space for fields added by later versions, so existing accounts need
     /// no reallocation.
-    pub reserved: [u8; 128],
+    pub reserved: [u8; 124],
 }

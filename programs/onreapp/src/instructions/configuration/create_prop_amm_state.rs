@@ -79,7 +79,8 @@ pub fn create_prop_amm_state(
         current_sell_trade_count: 0,
         current_buy_trade_count: 0,
         bump: ctx.bumps.prop_amm_state,
-        reserved: [0; 128],
+        cadence_u0_max_scaled: 0,
+        reserved: [0; 124],
     });
     emit!(PropAmmStateCreatedEvent {
         boss: ctx.accounts.boss.key(),
