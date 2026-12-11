@@ -86,7 +86,7 @@ the domain paths such as `model::pricer::Pricer`.
 | ManagedTokenConfig | 115 | 128 | 251 |
 | Pricer | 443 | 64 | 515 |
 | Quoter | 11 | 64 | 83 |
-| PropAmmState | 203 | 128 | 339 |
+| PropAmmState | 207 | 124 | 339 |
 | FeeConfig | 53 | 64 | 125 |
 | VaultConfig | 48 | 62 | 118 |
 | ManagedTokenBufferState | 166 | 128 | 302 |
@@ -108,7 +108,7 @@ entry, have the smallest.
 | PricingVector | PricingVector, embedded | Start/base times, base price, APR, price-step duration. |
 | Pricer | Pricer | Instance ID, managed mint, denomination, 10 vector slots, enabled, bump. |
 | Quoter | Quoter | Kind, instance ID, enabled, bump. |
-| PropAmmState | PropAmmState | Parent quoter, bound asset/managed pair, embedded config, rolling volumes, previous directional net volumes, epoch, buy/sell counts, bump. |
+| PropAmmState | PropAmmState | Parent quoter, bound asset/managed pair, embedded config, rolling volumes, previous directional net volumes, epoch, buy/sell counts, bump, cadence start shift (Solana-only). |
 | FeeConfig | FeeConfig | Instance ID, Fee vault reference, input-token decimals, basis points, minimum input fee, enabled, bump. |
 | ConfigurableVault | VaultConfig | Kind, instance ID, withdrawal destination, refill target, refill share (Solana-only), bump, hard-wall target (Solana-only). |
 | BufferState | ManagedTokenBufferState | Managed mint, three vault references, supply baseline, watermark, accrual time, APR, fee settings, bump. |
@@ -195,7 +195,8 @@ repeat creation; shared accounts are not implicitly initialized or overwritten b
 | `update_offer_config` | Boss-only replacement of an offer's Pricer (any enabled instance of its managed mint), quoter, pressure link, fee config, proceeds vault and source/destination vaults with the creation rules. Mints, instance ID, access, execution and direction stay immutable. |
 | `update_fee_config` | Boss-only replacement of basis points, minimum fee and Fee-kind vault with the creation rules; instance, token decimals and enabled flag unchanged. |
 | `update_vault_config` | Boss-only replacement of withdrawal destination, refill target, refill share and hard-wall target with the creation rules; kind and instance unchanged. Also applies to BUFFER vaults, whose destination is the boss at initialization. |
-| `update_prop_amm_config` | Boss-only replacement of curve, cadence, epoch and wall settings with the creation limits; the bound pair and accumulated pressure are kept. |
+| `update_prop_amm_config` | Boss-only replacement of curve, cadence, epoch and wall settings with the creation limits; the bound pair and accumulated pressure are kept. With a nonzero stored cadence start shift, the new config must keep the starting haircut at full cadence below 100% (`InvalidAmount`). |
+| `set_prop_amm_cadence_u0_max` | Boss-only setting of `PropAmmState::cadence_u0_max_scaled`, the cadence start shift of both directions (scale 10,000, at most 10,000; `NoChange` on a no-op). `InvalidAmount` above 10,000 or when the starting haircut at full cadence with the stored config, `E(u0 max) × wave / 3`, would reach 100%. Created as 0, which leaves pricing unchanged. Emits `PropAmmCadenceU0MaxSetEvent`; config, pair and pressure are kept. |
 | `unset_managed_token_market_stats` | Boss-only reset of the MarketStats selection to default (reporting disabled); the MarketStats account is untouched. |
 | `switch_onyc_buffer_to_per_mint` | Boss-only, one-way: accrues the ONyc legacy singleton BUFFER up to now, has the initialized per-mint BUFFER take over its settings and watermark from the current supply, and makes it the only active ONyc BUFFER. |
 | `burn_managed_token_for_nav_increase` | Boss-only burn of per-mint BUFFER reserve tokens that keeps the canonical NAV after removing an asset adjustment; accrues first and refreshes market stats. |
@@ -297,7 +298,10 @@ Only the exact asset/managed mint pair can link; sharing custody is insufficient
 and emits old/new references without clearing history. PropAmm cannot detach or
 change to another quoter's state. Both directions use the same curve with their
 own net directional pressure and cadence. Curve, cadence, epoch duration, and sensitivity
-belong together in `PropAmmConfig` inside `PropAmmState`.
+belong together in `PropAmmConfig` inside `PropAmmState`. The cadence start
+shift `cadence_u0_max_scaled` is a separate `PropAmmState` field, taken from the
+reserve, set with `set_prop_amm_cadence_u0_max`; see
+[MODULAR_PROP_AMM.md](MODULAR_PROP_AMM.md#cadence-start-shift).
 
 FeeConfig references a Fee-kind vault. Every offer references Proceeds and may
 independently select source and destination liquidity custody. The source holds

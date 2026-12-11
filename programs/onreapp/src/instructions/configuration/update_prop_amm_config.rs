@@ -1,6 +1,7 @@
 //! Boss-only replacement of a modular Prop AMM configuration, matching EVM
 //! `configurePropAmm`. The bound pair and accumulated pressure are kept.
 use super::create_prop_amm_state::validate_prop_amm_config;
+use super::set_prop_amm_cadence_u0_max::validate_cadence_start_shift;
 use crate::{
     constants::seeds::STATE,
     model::{seeds::PROP_AMM, PropAmmConfig, PropAmmState},
@@ -35,13 +36,15 @@ pub struct UpdatePropAmmConfig<'info> {
 
 /// Replaces the curve, cadence, epoch and wall configuration with the creation
 /// limits, as EVM `configurePropAmm` does. The bound pair and accumulated pressure
-/// are kept; a new epoch duration applies to the stored epoch anchor.
+/// are kept; a new epoch duration applies to the stored epoch anchor. With a nonzero
+/// stored cadence start shift, the new config must keep its starting haircut below 100%.
 pub fn update_prop_amm_config(
     ctx: Context<UpdatePropAmmConfig>,
     config: PropAmmConfig,
 ) -> Result<()> {
     validate_prop_amm_config(&config)?;
     let a = ctx.accounts;
+    validate_cadence_start_shift(&config, a.prop_amm_state.cadence_u0_max_scaled)?;
     let previous = a.prop_amm_state.config;
     require!(previous != config, OnreError::NoChange);
     a.prop_amm_state.config = config;

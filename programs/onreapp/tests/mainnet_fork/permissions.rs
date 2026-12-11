@@ -634,6 +634,9 @@ pub fn permission_table() -> Vec<Row> {
             config.curve_peg_haircut_bps = 1;
             vec![update_prop_amm_config(&b(), config)]
         }),
+        row("set_prop_amm_cadence_u0_max", Boss, SideBySide, |_| {
+            vec![set_prop_amm_cadence_u0_max(&b(), 1_000)]
+        }),
         row("create_offer_config", Boss, SideBySide, |w| {
             vec![create_offer(&b(), &spare_offer(w))]
         }),

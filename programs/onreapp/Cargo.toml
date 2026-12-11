@@ -29,8 +29,9 @@ anchor-lang = { version = "=1.2.2", features = ["init-if-needed"] }
 anchor-spl = "=1.2.2"
 bytemuck = { version = "1.25.2", features = ["min_const_generics"] }
 cfg-if = "1.0.5"
-# Pricing math shared with the integrator SDK. Pinned by commit: tag onre-pricing-v0.2.0.
-onre-pricing = { git = "https://github.com/onre-finance/jup-onyc-integration", rev = "b763a35c15c006a152d1db7765d34def6da171ae" }
+# Pricing math shared with the integrator SDK: onre-pricing 0.2.0 plus the cadence
+# start shift (ONR-65). Pinned by commit; the onre-pricing-v0.2.0 tag is not moved.
+onre-pricing = { git = "https://github.com/onre-finance/jup-onyc-integration", rev = "afab159bd276510f5144c6cbede05d29c7df96da" }
 solana-program = "4.1.0"
 solana-security-txt = "1.1.3"
 solana-instructions-sysvar = "5.0.0"

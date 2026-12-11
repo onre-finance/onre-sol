@@ -764,6 +764,147 @@ fn production_usdg_profile_matches_mainnet_simulation_vectors() {
     }
 }
 
+/// The output `quote` should give for a sell with raw NAV output `raw` against
+/// `actual` liquidity and no stored pressure, from the `onre-pricing` primitives.
+fn expected_sell(state: &PropAmmState, raw: u64, actual: u64, shift: u128) -> u64 {
+    use onre_pricing::hard_wall;
+    const SCALE: u128 = 1_000_000_000_000;
+    let config = state.config;
+    let wall = hard_wall::wall_position(actual, raw as u128, config.wall_sensitivity_scaled)
+        .unwrap()
+        .min(actual);
+    let utilization = raw as u128 * SCALE / wall as u128;
+    let base = hard_wall::curve_haircut_scaled(
+        utilization,
+        config.curve_peg_haircut_bps,
+        config.curve_exponent_scaled,
+    )
+    .unwrap();
+    let ramp = (state.current_sell_trade_count as u128 * 10_000 / config.cadence_threshold as u128)
+        .min(10_000);
+    let wave = config.cadence_wave_scaled as u128 * ramp / 10_000;
+    let cadence = hard_wall::cadence_haircut_shifted_scaled(utilization, wave, shift).unwrap();
+    (raw as u128 * (SCALE - base.max(cadence)) / SCALE) as u64
+}
+
+#[test]
+fn cadence_u0_max_lowers_a_sell_in_a_busy_epoch_by_the_shifted_quote() {
+    let mut f = Fixture::new(false, false);
+    f.seed_tokens(f.mint, f.user.pubkey(), 1_000_000_000);
+    let (_, sell, selected) = routes(&mut f, 0);
+    f.offer = sell;
+    f.seed_tokens(f.asset, selected, 20_000_000);
+    let tracker = pair(&f);
+    let now = get_clock_time(&f.svm) as i64;
+    // The issue's model: 500 prior sells this epoch at threshold 500, wave y 0.1.
+    edit::<PropAmmState>(&mut f.svm, tracker, |s| {
+        s.config.cadence_threshold = 500;
+        s.config.cadence_wave_scaled = 1_000;
+        s.current_sell_trade_count = 500;
+        s.epoch_start = now;
+    });
+    let busy = f.svm.clone();
+    let sell_with = |f: &mut Fixture, u0_max: u32| {
+        f.svm = busy.clone();
+        if u0_max > 0 {
+            let instruction =
+                super::admin_updates::set_cadence_u0_max_ix(tracker, f.boss.pubkey(), u0_max);
+            send_tx(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+        }
+        let state: PropAmmState = read(&f.svm, tracker);
+        assert_eq!(state.cadence_u0_max_scaled, u0_max);
+        // 0.1 ONyc at NAV 2: about 0.2 USDC against 20 USDC of liquidity.
+        let instruction = f.take(100_000_000, 1);
+        let event = executed_event(&f.send_without_approval(instruction).unwrap());
+        let raw = event.net_input_amount * 2 / 1_000;
+        let shift = onre_pricing::hard_wall::cadence_start_shift_scaled(u0_max, 500, 500).unwrap();
+        assert_eq!(
+            event.amount_out,
+            expected_sell(&state, raw, 20_000_000, shift)
+        );
+        assert_eq!(
+            read::<PropAmmState>(&f.svm, tracker).current_sell_trade_count,
+            501
+        );
+        (raw, event.amount_out)
+    };
+    let (raw, off) = sell_with(&mut f, 0);
+    let (_, on) = sell_with(&mut f, 1_000);
+    // Golden values, computed independently of `onre-pricing`.
+    assert_eq!((raw, off, on), (198_000, 197_502, 194_734));
+    // The start shift (1.5686% at u = 0) dominates this ~1% utilization sell.
+    assert!(on < off);
+    assert!(on as u128 * 1_000_000_000_000 <= raw as u128 * (1_000_000_000_000 - 15_686_274_509));
+}
+
+/// Cadence haircut `E(x) × y / 3` at scale 1e12, `E(x) = 8x / (7x + 1)`, with
+/// `x = u0 + (1 - u0) × u`: integer arithmetic written here from the formula, not
+/// with `onre-pricing`. `y` has scale 10_000. A floor differs from the library's by at
+/// most a few 1e-12 units, far below one output unit in this test.
+fn reference_cadence(utilization: u128, y: u128, u0: u128) -> u128 {
+    const S: u128 = 1_000_000_000_000;
+    let x = u0 + (S - u0) * utilization.min(S) / S;
+    let eased = 8 * x * S / (7 * x + S);
+    eased * y / (3 * 10_000)
+}
+
+#[test]
+fn cadence_u0_max_lowers_a_buy_in_a_busy_buy_epoch() {
+    const S: u128 = 1_000_000_000_000;
+    let mut f = Fixture::new(false, false);
+    f.seed_tokens(f.mint, f.boss.pubkey(), 10_000_000_000);
+    let (buy, _, selected) = routes(&mut f, 0);
+    f.offer = buy;
+    f.seed_tokens(f.asset, selected, 20_000_000);
+    let tracker = pair(&f);
+    let now = get_clock_time(&f.svm) as i64;
+    // 500 prior buys this epoch at threshold 500, wave y 0.1; no sells.
+    edit::<PropAmmState>(&mut f.svm, tracker, |s| {
+        s.config.cadence_threshold = 500;
+        s.config.cadence_wave_scaled = 1_000;
+        s.current_buy_trade_count = 500;
+        s.current_sell_trade_count = 0;
+        s.epoch_start = now;
+    });
+    let busy = f.svm.clone();
+    let buy_with = |f: &mut Fixture, u0_max: u32| {
+        f.svm = busy.clone();
+        if u0_max > 0 {
+            let instruction =
+                super::admin_updates::set_cadence_u0_max_ix(tracker, f.boss.pubkey(), u0_max);
+            send_tx(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+        }
+        // 0.2 USDC, 1% fee: 0.198 USDC net against 20 USDC of liquidity, at NAV 2.
+        let instruction = f.take(200_000, 1);
+        let event = executed_event(&f.send_without_approval(instruction).unwrap());
+        let state: PropAmmState = read(&f.svm, tracker);
+        assert_eq!(
+            (
+                state.current_buy_trade_count,
+                state.current_sell_trade_count
+            ),
+            (501, 0)
+        );
+        (event.net_input_amount, event.amount_out)
+    };
+    let (net, off) = buy_with(&mut f, 0);
+    let (_, on) = buy_with(&mut f, 1_000);
+    // By hand: raw output 198_000 × 10^3 / 2 = 99_000_000 managed units. Wall
+    // 20_000_000 × 10_000 / (10_000 + 20_000 × 198_000 / 20_000_000) = 19_611_688,
+    // u = 198_000 × 1e12 / 19_611_688 = 10_096_020_291 (about 1%). The base curve,
+    // 7% × u^2.5 ≈ 7e-7, is far below the cadence wave, so the cadence decides:
+    // u0 = 0.10 × 1e12 at full ramp; y = 1_000.
+    let raw = net as u128 * 1_000 / 2;
+    let u = 10_096_020_291;
+    let expected = |u0| (raw * (S - reference_cadence(u, 1_000, u0)) / S) as u64;
+    assert_eq!(
+        (net, raw, expected(0), expected(S / 10)),
+        (198_000, 99_000_000, 98_751_058, 97_367_048)
+    );
+    assert_eq!((off, on), (98_751_058, 97_367_048));
+    assert!(on < off);
+}
+
 #[test]
 fn prop_amm_sell_burns_only_the_paid_share_and_retains_the_haircut() {
     use super::mint_multisig::{expect_error, send};

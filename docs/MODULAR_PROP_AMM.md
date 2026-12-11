@@ -22,6 +22,8 @@ provide `prop_amm_state` to attach the tracker, or omit it for untracked NAV.
 The boss can replace a tracker's curve, cadence, epoch and wall settings with
 `update_prop_amm_config` (creation limits apply); its pair and accumulated
 pressure are kept, and a new epoch duration applies to the stored epoch start.
+The cadence start shift is set separately with `set_prop_amm_cadence_u0_max`
+(see [Cadence start shift](#cadence-start-shift)).
 
 The boss can later call `set_offer_pressure_state` to attach, detach, or switch a
 NAV offer's tracker. This emits `OfferPressureStateSetEvent` and never resets
@@ -74,6 +76,52 @@ carried previous-epoch pressure. Both directional counts advance on linked trade
 The integer curve and cadence math is shared with the legacy implementation;
 the symmetric policy and tracker are modular. The fixed epoch rules below apply to
 the modular tracker only.
+
+## Cadence start shift
+
+Each part of a split trade would otherwise start at utilization zero of the cadence
+wave and pay almost no cadence haircut. `PropAmmState::cadence_u0_max_scaled`
+(`u0 max`, a utilization with scale 10,000, at most 10,000; not basis points of
+haircut) moves the wave's start up as the epoch's trade count of the priced
+direction rises. It applies to buys and sells alike, each with its own prior count
+(the same count that ramps its wave):
+
+```
+ramp      = min(prior_trade_count, cadence_threshold) / cadence_threshold
+y         = cadence_wave * ramp                      (unchanged)
+u0        = u0_max * ramp                            (0 outside the current epoch)
+E(x)      = 8x / (7x + 1)
+cadence   = E(u0 + (1 - u0) * u) * y / 3
+haircut   = max(base_curve(u), cadence)              (base curve not shifted)
+```
+
+The math is `onre_pricing::hard_wall::cadence_start_shift_scaled` and
+`cadence_haircut_shifted_scaled`, in integers: the ramp and `y` round down at scale
+10,000, and the cadence wave clamps `u` to 1 (the dynamic wall can give `u > 1`),
+so the shifted wave never exceeds its top `y / 3`. The shift is a floor on the
+cadence haircut; where the base curve is the larger term, pricing is unchanged.
+With `u0 max` 0.10 (1,000), wave 0.1 (1,000) and threshold 500, a near-zero trade
+starts at 0.4938% after 250 prior trades in its direction and 1.5686% after 500.
+New states start at 0, and with 0 (or no prior trades of that direction in the
+epoch) every quote is identical to the unshifted one. The boss sets it with
+`set_prop_amm_cadence_u0_max` (`NoChange` on a no-op, `PropAmmCadenceU0MaxSetEvent`).
+It is a separate field, not part of `PropAmmConfig`, so `create_prop_amm_state`
+and `update_prop_amm_config` keep their arguments.
+
+Both `set_prop_amm_cadence_u0_max` (new value against the stored config) and
+`update_prop_amm_config` (new config against the stored value) reject, with
+`InvalidAmount`, a `u0 max` above 10,000 or a nonzero one whose starting haircut at
+full cadence, `E(u0 max) * cadence_wave / 3`, is 100% or more (for example wave 5.0
+accepts at most 1,578, and `u0 max` 1.0 needs a wave below 3.0). The comparison
+is exact. Lower counts start no higher, so a zero-utilization trade never gets a
+100% haircut from the shift. With
+`u0 max` 0 every valid config is accepted, as before. The rule does not cap the
+haircut of an individual trade: as without the shift, a trade can still fail when
+its own utilization takes the haircut to 100% or its output rounds to zero. A wave
+of 3.0 or more has a top of 100% or more and already rejects trades above some
+utilization; the shift lowers that utilization.
+The legacy Prop AMM (`PropAmmPairState`, `open_swap_buy`, `open_swap_sell`) has no
+start shift: its code and the library functions it calls are unchanged.
 
 ## Fixed epoch boundaries
 
@@ -149,7 +197,9 @@ this implementation, and the CLI still uses V2 entrypoints.
 
 No modular accounts have been created yet. OfferConfig's initial layout includes
 the pressure link and independent source/destination references (294 body bytes,
-302 with discriminator). PropAmmState has 203 body bytes, 211 with discriminator.
+302 with discriminator). PropAmmState has 207 field bytes and 124 reserved bytes,
+339 with discriminator; `cadence_u0_max_scaled` took the first four reserved bytes
+(offset 211 with discriminator), so no existing field moved and older accounts read 0.
 There is no migration requirement for these new accounts. New modular clients
 use the generated IDL/types.
 
