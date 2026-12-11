@@ -21,7 +21,8 @@ fn model_account_wire_sizes_are_fixed() {
     check_layout::<model::ManagedTokenConfig>(115 + 128);
     check_layout::<model::Pricer>(443 + 64);
     check_layout::<model::Quoter>(11 + 64);
-    check_layout::<model::PropAmmState>(203 + 128);
+    // The cadence start shift (u32) took four bytes of PropAmmState's reserve.
+    check_layout::<model::PropAmmState>(207 + 124);
     check_layout::<model::FeeConfig>(53 + 64);
     // The hard-wall target took two bytes of VaultConfig's reserve.
     check_layout::<model::VaultConfig>(48 + 62);
@@ -30,6 +31,79 @@ fn model_account_wire_sizes_are_fixed() {
     check_layout::<model::FulfillmentRequest>(89 + 32);
     check_layout::<model::ManagedTokenSupplyExclusions>(698 + 64);
     check_layout::<model::WhitelistEntry>(65 + 32);
+}
+
+#[test]
+fn prop_amm_cadence_u0_max_takes_the_front_of_the_reserve() {
+    use anchor_lang::prelude::Pubkey;
+    // An account as written before the field existed, every field distinct and
+    // nonzero, in the earlier layout: ... bump, then 128 zero reserved bytes.
+    let mut old = model::PropAmmState::DISCRIMINATOR.to_vec();
+    for byte in [1_u8, 2, 3] {
+        old.extend([byte; 32]); // quoter, asset_mint, managed_mint
+    }
+    old.extend(86_400_u64.to_le_bytes()); // config.epoch_duration_seconds
+    old.extend(25_000_u32.to_le_bytes()); // config.curve_exponent_scaled
+    old.extend(500_u32.to_le_bytes()); // config.cadence_threshold
+    old.extend(1_000_u32.to_le_bytes()); // config.cadence_wave_scaled
+    old.extend(20_000_u32.to_le_bytes()); // config.wall_sensitivity_scaled
+    old.extend(700_u16.to_le_bytes()); // config.curve_peg_haircut_bps
+    for value in [11_u128, 12, 13, 14] {
+        old.extend(value.to_le_bytes()); // volumes
+    }
+    old.extend(1_700_000_000_i64.to_le_bytes()); // epoch_start
+    old.extend(21_u32.to_le_bytes()); // current_sell_trade_count
+    old.extend(22_u32.to_le_bytes()); // current_buy_trade_count
+    assert_eq!(old.len(), 210);
+    old.push(254); // bump
+    old.resize(8 + 203 + 128, 0); // reserved
+    assert_eq!(old.len(), 339);
+
+    let state = model::PropAmmState::try_deserialize(&mut old.as_slice()).unwrap();
+    assert_eq!(state.cadence_u0_max_scaled, 0);
+    assert_eq!(state.reserved, [0; 124]);
+    assert_eq!(
+        (state.quoter, state.asset_mint, state.managed_mint),
+        (
+            Pubkey::new_from_array([1; 32]),
+            Pubkey::new_from_array([2; 32]),
+            Pubkey::new_from_array([3; 32])
+        )
+    );
+    assert_eq!(
+        state.config,
+        model::PropAmmConfig {
+            epoch_duration_seconds: 86_400,
+            curve_exponent_scaled: 25_000,
+            cadence_threshold: 500,
+            cadence_wave_scaled: 1_000,
+            wall_sensitivity_scaled: 20_000,
+            curve_peg_haircut_bps: 700,
+        }
+    );
+    assert_eq!(
+        (
+            state.current_sell_value_stable,
+            state.current_buy_value_stable,
+            state.previous_net_sell_value_stable,
+            state.previous_net_buy_value_stable,
+            state.epoch_start,
+            state.current_sell_trade_count,
+            state.current_buy_trade_count,
+            state.bump,
+        ),
+        (11, 12, 13, 14, 1_700_000_000, 21, 22, 254)
+    );
+
+    // Setting the field writes bytes 211..215 (with discriminator) and nothing else.
+    let mut set = state;
+    set.cadence_u0_max_scaled = 0x0102_0304;
+    let mut encoded = Vec::new();
+    set.try_serialize(&mut encoded).unwrap();
+    assert_eq!(encoded.len(), old.len());
+    assert_eq!(encoded[..211], old[..211]);
+    assert_eq!(encoded[211..215], 0x0102_0304_u32.to_le_bytes());
+    assert_eq!(encoded[215..], old[215..]);
 }
 
 #[test]
