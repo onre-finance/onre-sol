@@ -1043,3 +1043,117 @@ fn boss_burns_buffer_reserve_to_keep_nav_after_an_asset_adjustment() {
         assert_eq!(stats.circulating_supply, supply - expected_burn);
     }
 }
+
+fn set_bridge_settler_ix(f: &Fixture, boss: Pubkey, bridge_settler: Pubkey) -> Instruction {
+    ix(
+        accounts::SetManagedTokenBridgeSettler {
+            managed_token: managed(f.mint),
+            state: find_state_pda().0,
+            boss,
+        },
+        instruction::SetManagedTokenBridgeSettler { bridge_settler },
+    )
+}
+fn bridge_settle_ix(f: &Fixture, settler: Pubkey) -> Instruction {
+    ix(
+        accounts::SettleManagedTokenBufferForBridge {
+            settler,
+            buffer_accounts: parts(f),
+            market_stats: f.market_stats(),
+            legacy_market_stats: f.legacy_market_stats(),
+            supply_exclusions: exclusions(f.mint),
+        },
+        // No supply change: these tests cover who may settle and what it accrues.
+        instruction::SettleManagedTokenBufferForBridge {
+            supply_change: onreapp::instructions::BridgeSupplyChange::Mint(0),
+        },
+    )
+}
+
+#[test]
+fn only_the_boss_sets_the_bridge_settler() {
+    let mut f = setup(false, false);
+    let settler = Pubkey::new_unique();
+    let outsider = Keypair::new();
+    f.svm.airdrop(&outsider.pubkey(), 1_000_000_000).unwrap();
+
+    let instruction = set_bridge_settler_ix(&f, outsider.pubkey(), settler);
+    check_error(
+        send(&mut f.svm, &[instruction], &[&outsider]),
+        OnreError::InvalidBoss,
+    );
+
+    let instruction = set_bridge_settler_ix(&f, f.boss.pubkey(), settler);
+    send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+    assert_eq!(
+        read::<ManagedTokenConfig>(&f.svm, managed(f.mint)).bridge_settler,
+        settler
+    );
+
+    let instruction = set_bridge_settler_ix(&f, f.boss.pubkey(), settler);
+    check_error(
+        send(&mut f.svm, &[instruction], &[&f.boss]),
+        OnreError::NoChange,
+    );
+
+    let instruction = set_bridge_settler_ix(&f, f.boss.pubkey(), Pubkey::default());
+    send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+    assert_eq!(
+        read::<ManagedTokenConfig>(&f.svm, managed(f.mint)).bridge_settler,
+        Pubkey::default()
+    );
+}
+
+#[test]
+fn the_configured_bridge_settler_settles_the_per_mint_buffer() {
+    {
+        for token_2022 in [false, true] {
+            let mut f = setup(false, token_2022);
+            let bridge = Keypair::new();
+            let other = Keypair::new();
+            for k in [&bridge, &other] {
+                f.svm.airdrop(&k.pubkey(), 1_000_000_000).unwrap();
+            }
+
+            // No settler configured: nobody may settle as the bridge, the worker included.
+            for signer in [&bridge, &f.boss] {
+                let instruction = bridge_settle_ix(&f, signer.pubkey());
+                check_error(
+                    send(&mut f.svm, &[instruction], &[signer]),
+                    OnreError::InvalidBridgeSettler,
+                );
+            }
+
+            let instruction = set_bridge_settler_ix(&f, f.boss.pubkey(), bridge.pubkey());
+            send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+
+            let instruction = bridge_settle_ix(&f, other.pubkey());
+            check_error(
+                send(&mut f.svm, &[instruction], &[&other]),
+                OnreError::InvalidBridgeSettler,
+            );
+
+            // The configured settler accrues like the worker's settlement.
+            let before = get_mint_supply(&f.svm, &f.mint);
+            advance_clock_by(&mut f.svm, 3_153_600);
+            let instruction = bridge_settle_ix(&f, bridge.pubkey());
+            send(&mut f.svm, &[instruction], &[&bridge]).unwrap();
+            let after = get_mint_supply(&f.svm, &f.mint);
+            assert!(after > before);
+
+            // Settling again at the same time accrues nothing more.
+            let instruction = bridge_settle_ix(&f, bridge.pubkey());
+            send(&mut f.svm, &[instruction], &[&bridge]).unwrap();
+            assert_eq!(get_mint_supply(&f.svm, &f.mint), after);
+
+            // The kill switch stops bridge settlement too.
+            let instruction = build_set_kill_switch_ix(&f.boss.pubkey(), true);
+            send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+            let instruction = bridge_settle_ix(&f, bridge.pubkey());
+            check_error(
+                send(&mut f.svm, &[instruction], &[&bridge]),
+                OnreError::KillSwitchActivated,
+            );
+        }
+    }
+}

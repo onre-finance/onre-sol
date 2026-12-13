@@ -393,6 +393,7 @@ fn refresh_per_mint_market_stats<'a, 'info>(ctx: &Context<'a, MintTo<'info>>) ->
         &a.state,
         managed_token,
         &a.onyc_mint,
+        a.onyc_mint.supply,
         &supply_exclusions.to_account_info(),
         &selected,
         Some(&legacy),

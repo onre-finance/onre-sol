@@ -1,0 +1,47 @@
+[package]
+name = "burnmint-token-pool"
+# Upstream 2.1.1 plus the OnRe BUFFER settlement CPI; type_version reports this.
+version = "2.1.1-onre.1"
+description = "Chainlink CCIP BurnMint token pool with OnRe BUFFER settlement before every mint and burn"
+edition = "2021"
+license = "BUSL-1.1"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "burnmint_token_pool"
+
+[features]
+no-entrypoint = []
+cpi = ["no-entrypoint"]
+default = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "ccip_common/idl-build"]
+# Selects the onreapp deployment the pool settles through; default is mainnet prod.
+onre-devnet-test = []
+onre-devnet-dev = []
+
+[dependencies]
+anchor-lang = { workspace = true }
+anchor-spl = { workspace = true }
+ethnum = "1.5"
+# Upstream crates, pinned to the commit this program was forked from (tag contracts/v2.1.1).
+base-token-pool = { git = "https://github.com/smartcontractkit/chainlink-ccip-solana", rev = "0d006df653df8e42b432fca13e93c33409ed6a5d", features = [
+    "no-entrypoint",
+] }
+rmn_remote = { git = "https://github.com/smartcontractkit/chainlink-ccip-solana", rev = "0d006df653df8e42b432fca13e93c33409ed6a5d", features = [
+    "cpi",
+] }
+ccip_common = { git = "https://github.com/smartcontractkit/chainlink-ccip-solana", rev = "0d006df653df8e42b432fca13e93c33409ed6a5d" }
+solana-security-txt = "1.1.1"
+
+[build-dependencies]
+build_commit = { git = "https://github.com/smartcontractkit/chainlink-ccip-solana", rev = "0d006df653df8e42b432fca13e93c33409ed6a5d" }
+
+[dev-dependencies]
+sha2 = "0.10" # discriminator test only
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = [
+    'cfg(target_os, values("solana"))',
+    'cfg(feature, values("anchor-debug", "custom-panic", "custom-heap", "no-idl", "no-log-ix-name"))',
+]

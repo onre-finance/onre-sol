@@ -100,6 +100,9 @@ pub fn lab(stage: Stage) -> World {
 pub enum Authority {
     Boss,
     Worker,
+    /// The managed token's configured bridge settler, `World::ccip` in the table (the
+    /// key standing in for a CCIP pool's signer).
+    BridgeSettler,
 }
 
 /// One privileged call: built for its real authority, at the stage where it applies.
@@ -190,7 +193,7 @@ pub fn give_onyc_mint_authority(world: &mut World, authority: &Pubkey) {
 }
 
 pub fn permission_table() -> Vec<Row> {
-    use Authority::{Boss, Worker};
+    use Authority::{BridgeSettler, Boss, Worker};
     use Stage::{Multisig, Registered, SideBySide, Switched, Upgraded};
     vec![
         // ---- legacy governance
@@ -551,6 +554,20 @@ pub fn permission_table() -> Vec<Row> {
         }),
         row("settle_managed_token_buffer", Worker, Switched, |w| {
             vec![settle_managed(&w.fork, &wk())]
+        }),
+        row("settle_managed_token_buffer_for_bridge", BridgeSettler, Switched, |w| {
+            vec![settle_managed_for_bridge(
+                &w.fork,
+                &w.ccip.pubkey(),
+                BridgeSupplyChange::Mint(1),
+            )]
+        })
+        .after(|world| {
+            let ccip = world.ccip.pubkey();
+            world.boss_each(vec![set_bridge_settler(&b(), &ccip)]);
+        }),
+        row("set_managed_token_bridge_settler", Boss, Switched, |w| {
+            vec![set_bridge_settler(&b(), &w.ccip.pubkey())]
         }),
         row("set_managed_token_buffer_settings", Boss, Switched, |w| {
             let settings = BufferSettings {

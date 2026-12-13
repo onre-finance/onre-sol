@@ -244,6 +244,7 @@ fn refresh_market_stats(program_id: &Pubkey, a: &Execution) -> Result<()> {
         a.state,
         &a.config.managed_token,
         a.managed_mint(),
+        a.managed_mint().supply,
         &a.buffer.supply_exclusions,
         &a.buffer.market_stats,
         legacy.as_ref(),
