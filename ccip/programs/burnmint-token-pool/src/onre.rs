@@ -41,6 +41,9 @@ use anchor_lang::{
 };
 use base_token_pool::constants::POOL_SIGNER_SEED;
 
+/// Compatibility name for callers that import the settlement errors.
+pub use crate::error::CcipBnMTokenPoolError as OnreSettlementError;
+
 #[cfg(all(feature = "onre-devnet-test", feature = "onre-devnet-dev"))]
 compile_error!("Select at most one onreapp deployment feature");
 
@@ -143,15 +146,6 @@ fn settlement_run<'a, 'info>(
         .get(..SETTLE_ACCOUNTS)
         .ok_or(OnreSettlementError::MissingSettlementAccounts)?;
     Ok((&remaining_accounts[start], accounts))
-}
-
-// Offset past upstream's pool errors, so codes stay unambiguous.
-#[error_code(offset = 7000)]
-pub enum OnreSettlementError {
-    #[msg("The onreapp BUFFER settlement accounts are missing")]
-    MissingSettlementAccounts,
-    #[msg("The settlement accounts are for another mint or token program")]
-    InvalidSettlementAccounts,
 }
 
 #[cfg(test)]

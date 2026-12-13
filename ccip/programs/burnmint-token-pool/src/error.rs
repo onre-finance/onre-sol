@@ -28,4 +28,9 @@ pub enum CcipBnMTokenPoolError {
         "Invalid multisig m: required signatures cannot exceed the available for outside signers"
     )]
     InvalidMultisigThresholdTooHigh,
+    // Keep the OnRe codes at 7000 and 7001 with Anchor's default offset of 6000.
+    #[msg("The onreapp BUFFER settlement accounts are missing")]
+    MissingSettlementAccounts = 1000,
+    #[msg("The settlement accounts are for another mint or token program")]
+    InvalidSettlementAccounts = 1001,
 }
