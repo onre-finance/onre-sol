@@ -83,6 +83,13 @@ cargo build-sbf --manifest-path programs/burnmint-token-pool/Cargo.toml \
 - `ethnum` is 1.5.3 instead of upstream's 1.5.2, which no longer compiles on the host's
   Rust. Upstream's other lockfile versions are kept.
 
+To generate just the pool IDL with Anchor 1.1.2, run from `ccip/`:
+
+```bash
+mkdir -p target/idl
+anchor idl build -p burnmint_token_pool -o target/idl/burnmint_token_pool.json
+```
+
 Before the first deployment, put the program keypair's address in `declare_id!`
 (`src/lib.rs`) and `Anchor.toml`, and rebuild. The upstream id is still in place.
 `cargo build-sbf` generates `target/deploy/burnmint_token_pool-keypair.json` on its
@@ -106,6 +113,20 @@ first build.
    `enable_managed_token_mint_multisig`.
 
 ### CCIP
+
+#### Registration and multisig tools
+
+- [Chainlink CCIP Token Manager (Expert Mode)](https://expert.tokenmanager.chain.link/)
+- [CCIP Solana Base58 transaction generator](https://github.com/smartcontractkit/ccip-solana-bs58-generator)
+- [Chainlink Solana BurnMint production multisig tutorial](https://docs.chain.link/ccip/v1/svm/tutorials/cross-chain-tokens/production-multisig-tutorial)
+- [Router `owner-propose-administrator` command](https://github.com/smartcontractkit/ccip-solana-bs58-generator/blob/main/docs/commands/router/owner-propose-administrator.md)
+
+The self-service `owner-propose-administrator` instruction requires the current
+mint authority to sign. Run it before transferring mint authority to an SPL
+Token multisig. For the ONyc mint with an SPL Token multisig already in place,
+Nathan Frank said Chainlink would handle the CCIP token registration for OnRe.
+
+#### Pool lookup table
 
 The pool's lookup table is upstream's 10 required entries, then 15 OnRe entries. With
 the registry on interface 1, CCIP forwards entries 10 and up to the pool as remaining
