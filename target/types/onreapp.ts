@@ -12152,6 +12152,82 @@ export type Onreapp = {
       ]
     },
     {
+      "name": "setPropAmmCadenceU0Max",
+      "docs": [
+        "Sets a modular Prop AMM state's cadence start shift for both directions (`u0 max`,",
+        "scale 10_000, at most 10_000, starting haircut below 100%; 0 disables it),",
+        "keeping its config and pressure; boss only."
+      ],
+      "discriminator": [
+        245,
+        219,
+        6,
+        251,
+        88,
+        59,
+        93,
+        250
+      ],
+      "accounts": [
+        {
+          "name": "propAmmState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  112,
+                  95,
+                  97,
+                  109,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "propAmmState.quoter",
+                "account": "propAmmState"
+              }
+            ]
+          }
+        },
+        {
+          "name": "state",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "boss",
+          "signer": true,
+          "relations": [
+            "state"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "cadenceU0MaxScaled",
+          "type": "u32"
+        }
+      ]
+    },
+    {
       "name": "setQuoterEnabled",
       "docs": [
         "Enables or disables a Quoter; boss only."
@@ -17865,6 +17941,19 @@ export type Onreapp = {
       ]
     },
     {
+      "name": "propAmmCadenceU0MaxSetEvent",
+      "discriminator": [
+        198,
+        235,
+        227,
+        152,
+        31,
+        103,
+        193,
+        21
+      ]
+    },
+    {
       "name": "propAmmConfigUpdatedEvent",
       "discriminator": [
         55,
@@ -22536,6 +22625,34 @@ export type Onreapp = {
       }
     },
     {
+      "name": "propAmmCadenceU0MaxSetEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "boss",
+            "type": "pubkey"
+          },
+          {
+            "name": "propAmmState",
+            "type": "pubkey"
+          },
+          {
+            "name": "previous",
+            "type": "u32"
+          },
+          {
+            "name": "cadenceU0MaxScaled",
+            "type": "u32"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
       "name": "propAmmConfig",
       "type": {
         "kind": "struct",
@@ -22842,6 +22959,17 @@ export type Onreapp = {
             "type": "u8"
           },
           {
+            "name": "cadenceU0MaxScaled",
+            "docs": [
+              "Utilization the cadence wave of each direction starts from once that",
+              "direction's trade count has reached `cadence_threshold` (ramped below it).",
+              "Scale 10_000 (10_000 = utilization 1.0, at most 10_000); a utilization, not",
+              "basis points of haircut. 0 disables the shift. Taken from the front of",
+              "`reserved`, so earlier accounts read 0 and no other field moves."
+            ],
+            "type": "u32"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Zeroed space for fields added by later versions, so existing accounts need",
@@ -22850,7 +22978,7 @@ export type Onreapp = {
             "type": {
               "array": [
                 "u8",
-                128
+                124
               ]
             }
           }

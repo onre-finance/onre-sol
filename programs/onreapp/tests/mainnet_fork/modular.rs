@@ -653,6 +653,19 @@ pub fn update_prop_amm_config(boss: &Pubkey, config: PropAmmConfig) -> Instructi
     )
 }
 
+pub fn set_prop_amm_cadence_u0_max(boss: &Pubkey, cadence_u0_max_scaled: u32) -> Instruction {
+    ix(
+        accounts::SetPropAmmCadenceU0Max {
+            prop_amm_state: prop_amm(),
+            state: find_state_pda().0,
+            boss: *boss,
+        },
+        instruction::SetPropAmmCadenceU0Max {
+            cadence_u0_max_scaled,
+        },
+    )
+}
+
 /// What an offer is made of. `create_offer` and `update_offer` take the same parts.
 #[derive(Clone, Copy, Debug)]
 pub struct OfferParts {
