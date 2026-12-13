@@ -28,13 +28,6 @@ pub struct SwapQuote {
     pub quoted_at: i64,
 }
 
-struct SwapQuoteComputation {
-    current_price: u64,
-    token_in_net_amount: u64,
-    token_in_fee_amount: u64,
-    token_out_amount: u64,
-}
-
 #[derive(Accounts)]
 pub struct QuoteSwapBuy<'info> {
     pub offer: AccountLoader<'info, Offer>,
@@ -103,187 +96,111 @@ pub struct QuoteSwapSell<'info> {
     pub market_stats: UncheckedAccount<'info>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_swap_buy_quote(
-    program_id: &Pubkey,
-    state: &State,
-    offer_key: Pubkey,
-    offer: &Offer,
-    prop_amm_pair_state: &PropAmmPairState,
-    token_in_amount: u64,
-    token_in_mint: &InterfaceAccount<Mint>,
-    token_out_mint: &InterfaceAccount<Mint>,
-) -> Result<SwapQuote> {
+pub fn quote_swap_buy(ctx: Context<QuoteSwapBuy>, token_in_amount: u64) -> Result<()> {
+    let a = ctx.accounts;
+    let offer = a.offer.load()?;
+    require_quote_mints_without_transfer_fees(&a.token_in_mint, &a.token_out_mint)?;
     let quoted_at = Clock::get()?.unix_timestamp;
     offer.require_enabled()?;
-
     validate_prop_amm_pair_for_side(
-        program_id,
-        state,
-        prop_amm_pair_state,
-        offer_key,
-        token_in_mint.key(),
-        token_out_mint.key(),
+        ctx.program_id,
+        &a.state,
+        &a.prop_amm_pair_state,
+        a.offer.key(),
+        a.token_in_mint.key(),
+        a.token_out_mint.key(),
         SwapSide::Buy,
     )?;
-
     let result = process_offer_core(
-        offer,
-        token_in_amount,
-        token_in_mint,
-        token_out_mint,
-        offer.permissionless_fee_basis_points(),
-    )
-    .map(|result| SwapQuoteComputation {
-        current_price: result.current_price,
-        token_in_net_amount: result.token_in_net_amount,
-        token_in_fee_amount: result.token_in_fee_amount,
-        token_out_amount: result.token_out_amount,
-    })?;
-
-    Ok(SwapQuote {
-        offer: offer_key,
-        token_in_mint: token_in_mint.key(),
-        token_out_mint: token_out_mint.key(),
-        token_in_amount,
-        token_in_net_amount: result.token_in_net_amount,
-        token_in_fee_amount: result.token_in_fee_amount,
-        token_out_amount: result.token_out_amount,
-        minimum_out: result.token_out_amount,
-        current_price: result.current_price,
-        quoted_at,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn build_swap_sell_quote(
-    program_id: &Pubkey,
-    state: &State,
-    offer_key: Pubkey,
-    offer: &Offer,
-    prop_amm_pair_state: &PropAmmPairState,
-    actual_liquidity: u64,
-    hard_wall_reserve: u64,
-    redemption_fee_basis_points: u16,
-    token_in_amount: u64,
-    token_in_mint: &InterfaceAccount<Mint>,
-    token_out_mint: &InterfaceAccount<Mint>,
-) -> Result<SwapQuote> {
-    let quoted_at = Clock::get()?.unix_timestamp;
-    offer.require_enabled()?;
-
-    validate_prop_amm_pair_for_side(
-        program_id,
-        state,
-        prop_amm_pair_state,
-        offer_key,
-        token_in_mint.key(),
-        token_out_mint.key(),
-        SwapSide::Sell,
-    )?;
-
-    let mut result = process_redemption_core(
-        offer,
-        token_in_amount,
-        token_in_mint,
-        token_out_mint,
-        redemption_fee_basis_points,
-        prop_amm_pair_state.minimum_sell_haircut_onyc,
-    )
-    .map(|result| SwapQuoteComputation {
-        current_price: result.price,
-        token_in_net_amount: result.token_in_net_amount,
-        token_in_fee_amount: result.token_in_fee_amount,
-        token_out_amount: result.token_out_amount,
-    })?;
-    result.token_out_amount = apply_hard_wall_liquidity_factor(
-        result.token_out_amount,
-        actual_liquidity,
-        hard_wall_reserve,
-        prop_amm_pair_state,
-    )?;
-
-    Ok(SwapQuote {
-        offer: offer_key,
-        token_in_mint: token_in_mint.key(),
-        token_out_mint: token_out_mint.key(),
-        token_in_amount,
-        token_in_net_amount: result.token_in_net_amount,
-        token_in_fee_amount: result.token_in_fee_amount,
-        token_out_amount: result.token_out_amount,
-        minimum_out: result.token_out_amount,
-        current_price: result.current_price,
-        quoted_at,
-    })
-}
-
-pub fn quote_swap_buy(ctx: Context<QuoteSwapBuy>, token_in_amount: u64) -> Result<()> {
-    let offer = ctx.accounts.offer.load()?;
-    require_quote_mints_without_transfer_fees(
-        &ctx.accounts.token_in_mint,
-        &ctx.accounts.token_out_mint,
-    )?;
-    let quote = build_swap_buy_quote(
-        ctx.program_id,
-        &ctx.accounts.state,
-        ctx.accounts.offer.key(),
         &offer,
-        &ctx.accounts.prop_amm_pair_state,
         token_in_amount,
-        &ctx.accounts.token_in_mint,
-        &ctx.accounts.token_out_mint,
+        &a.token_in_mint,
+        &a.token_out_mint,
+        offer.permissionless_fee_basis_points(),
     )?;
-    set_swap_quote_return_data(&quote)?;
+    set_swap_quote_return_data(&SwapQuote {
+        offer: a.offer.key(),
+        token_in_mint: a.token_in_mint.key(),
+        token_out_mint: a.token_out_mint.key(),
+        token_in_amount,
+        token_in_net_amount: result.token_in_net_amount,
+        token_in_fee_amount: result.token_in_fee_amount,
+        token_out_amount: result.token_out_amount,
+        minimum_out: result.token_out_amount,
+        current_price: result.current_price,
+        quoted_at,
+    })?;
 
     msg!(
         "Swap buy quote - offer: {}, token_in: {}, minimum_out: {}",
-        quote.offer,
-        quote.token_in_amount,
-        quote.minimum_out
+        a.offer.key(),
+        token_in_amount,
+        result.token_out_amount
     );
 
     Ok(())
 }
 
 pub fn quote_swap_sell(ctx: Context<QuoteSwapSell>, token_in_amount: u64) -> Result<()> {
-    let offer = ctx.accounts.offer.load()?;
-    require_quote_mints_without_transfer_fees(
-        &ctx.accounts.token_in_mint,
-        &ctx.accounts.token_out_mint,
-    )?;
-    validate_market_stats_pda(ctx.program_id, &ctx.accounts.market_stats)?;
+    let a = ctx.accounts;
+    let offer = a.offer.load()?;
+    require_quote_mints_without_transfer_fees(&a.token_in_mint, &a.token_out_mint)?;
+    validate_market_stats_pda(ctx.program_id, &a.market_stats)?;
     let liquidity = sell_quote_liquidity_context(
         ctx.program_id,
-        &ctx.accounts.redemption_offer,
-        ctx.accounts.offer.key(),
-        ctx.accounts.token_in_mint.key(),
-        ctx.accounts.token_out_mint.key(),
-        &ctx.accounts.market_stats,
-        ctx.accounts.redemption_vault_token_out_account.amount,
-        ctx.accounts.token_out_mint.decimals,
-        ctx.accounts.token_in_mint.decimals,
+        &a.redemption_offer,
+        a.offer.key(),
+        a.token_in_mint.key(),
+        a.token_out_mint.key(),
+        &a.market_stats,
+        a.redemption_vault_token_out_account.amount,
+        a.token_out_mint.decimals,
+        a.token_in_mint.decimals,
     )?;
-    let quote = build_swap_sell_quote(
+    let quoted_at = Clock::get()?.unix_timestamp;
+    offer.require_enabled()?;
+    validate_prop_amm_pair_for_side(
         ctx.program_id,
-        &ctx.accounts.state,
-        ctx.accounts.offer.key(),
+        &a.state,
+        &a.prop_amm_pair_state,
+        a.offer.key(),
+        a.token_in_mint.key(),
+        a.token_out_mint.key(),
+        SwapSide::Sell,
+    )?;
+    let result = process_redemption_core(
         &offer,
-        &ctx.accounts.prop_amm_pair_state,
+        token_in_amount,
+        &a.token_in_mint,
+        &a.token_out_mint,
+        liquidity.fee_basis_points_prop_amm_sell,
+        a.prop_amm_pair_state.minimum_sell_haircut_onyc,
+    )?;
+    let token_out_amount = apply_hard_wall_liquidity_factor(
+        result.token_out_amount,
         liquidity.actual_liquidity,
         liquidity.hard_wall_reserve,
-        liquidity.fee_basis_points_prop_amm_sell,
-        token_in_amount,
-        &ctx.accounts.token_in_mint,
-        &ctx.accounts.token_out_mint,
+        &a.prop_amm_pair_state,
     )?;
-    set_swap_quote_return_data(&quote)?;
+    set_swap_quote_return_data(&SwapQuote {
+        offer: a.offer.key(),
+        token_in_mint: a.token_in_mint.key(),
+        token_out_mint: a.token_out_mint.key(),
+        token_in_amount,
+        token_in_net_amount: result.token_in_net_amount,
+        token_in_fee_amount: result.token_in_fee_amount,
+        token_out_amount,
+        minimum_out: token_out_amount,
+        current_price: result.price,
+        quoted_at,
+    })?;
 
     msg!(
         "Swap sell quote - offer: {}, redemption_offer: {}, token_in: {}, minimum_out: {}",
-        quote.offer,
-        ctx.accounts.redemption_offer.key(),
-        quote.token_in_amount,
-        quote.minimum_out
+        a.offer.key(),
+        a.redemption_offer.key(),
+        token_in_amount,
+        token_out_amount
     );
 
     Ok(())

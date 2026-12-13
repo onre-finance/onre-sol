@@ -179,14 +179,6 @@ pub fn open_swap_sell<'info>(
         SwapSide::Sell,
     )?;
 
-    execute_open_swap_sell(ctx, token_in_amount, minimum_out)
-}
-
-fn execute_open_swap_sell<'info>(
-    ctx: Context<'info, OpenSwapSell<'info>>,
-    token_in_amount: u64,
-    minimum_out: u64,
-) -> Result<()> {
     let (_, mint_authority_bump) = validate_take_offer_authorities(
         ctx.program_id,
         &ctx.accounts.offer_vault_authority,
@@ -298,7 +290,8 @@ fn execute_open_swap_sell<'info>(
     let buffer_is_initialized = ctx
         .accounts
         .buffer_accounts
-        .check_is_initialized(ctx.program_id)?;
+        .check_is_initialized(ctx.program_id)?
+        && ctx.accounts.state.onyc_legacy_buffer_active();
     let accrual = if should_refresh_market_stats && buffer_is_initialized {
         Some(accrue_buffer_from_accounts(
             ctx.program_id,

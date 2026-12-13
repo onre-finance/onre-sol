@@ -79,6 +79,13 @@ pub mod seeds {
 /// Maximum number of pricing vectors allowed per offer
 pub const MAX_VECTORS: usize = 10;
 
+/// Longest allowed modular Pricer step (`price_fix_duration`), matching EVM.
+pub const MAX_PRICE_FIX_DURATION: u64 = 86_400;
+
+/// Maximum Pricer vector APR (scale 6): 1_000_000 = 100%. A typo beyond this would
+/// overflow price growth and halt every quote of the token.
+pub const MAX_PRICER_APR: u64 = 1_000_000;
+
 /// Maximum number of admin accounts that can be stored in program state
 pub const MAX_ADMINS: usize = 20;
 
@@ -93,6 +100,3 @@ pub const MAX_BASIS_POINTS: u16 = 10000;
 
 /// Maximum allowed fee in basis points (10% = 1000 basis points)
 pub const MAX_ALLOWED_FEE_BPS: u16 = 1000;
-
-/// Maximum lifetime allowed for swap quotes.
-pub const MAX_QUOTE_LIFETIME_SECONDS: i64 = 60;

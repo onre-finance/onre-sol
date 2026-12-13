@@ -1,0 +1,22 @@
+[package]
+name = "pda_router"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Test-only router: forwards one instruction by CPI, signing for its PDA."
+
+# Standalone: not part of the Anchor workspace, so `anchor build` ignores it.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+solana-program = "4.1.0"
+
+[features]
+custom-heap = []
+custom-panic = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
