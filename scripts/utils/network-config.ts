@@ -37,7 +37,8 @@ const DEVNET_RPC_URL = process.env.SOL_DEVNET_RPC_URL || "https://api.devnet.sol
 // Squad addresses
 const PROD_SQUAD = new PublicKey("45YnzauhsBM8CpUz96Djf8UG5vqq2Dua62wuW9H3jaJ5");
 const DEV_SQUAD = new PublicKey("7rzEKejyAXJXMkGfRhMV9Vg1k7tFznBBEFu3sfLNz8LC");
-const DEVNET_SQUAD = new PublicKey("EVdiVScB7LX1P3bn7ZLmLJTBrSSgRXPqRU3bVxrEpRb5");
+// Squads v4 vault (index 0) of multisig HpjpwBP1g1QZDRu6tTcxLk4Fp5ZZz8xzruNrP4hMvSoz
+const DEVNET_SQUAD = new PublicKey("97RmNBHhvSKa6px49mD66DeBrjc691yDVzXDkvANah85");
 
 // Program IDs
 const PROD_PROGRAM_ID = new PublicKey("onreuGhHHgVzMWSkj2oQDLDtvvGvoepBPkqyaubFcwe");
