@@ -1,7 +1,6 @@
-//! Escrowed requests against Worker-execution offers (port of EVM
-//! `LibOnReFulfillment`): the user escrows the input, the worker fills it, possibly
-//! partially, at the price and fee current at each fill, and the user or the worker
-//! can cancel the unfilled remainder.
+//! The user pays the configured fee and escrows net input against a Worker offer.
+//! The worker fills the escrow at the current price. The user or worker can
+//! cancel and return the unfilled escrow to the user.
 mod cancel_fulfillment_request;
 mod create_fulfillment_request;
 mod fulfill_fulfillment_request;

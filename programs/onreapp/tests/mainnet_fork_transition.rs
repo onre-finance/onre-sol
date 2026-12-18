@@ -11,7 +11,7 @@ mod fork;
 use common::*;
 use fork::modular::*;
 use fork::*;
-use onreapp::instructions::BufferState;
+use onreapp::instructions::{BufferState, PropAmmPairState};
 use onreapp::model::*;
 use onreapp::state::MarketStats;
 use onreapp::OnreError;
@@ -165,14 +165,12 @@ fn legacy(world: &mut World, instructions: Vec<Instruction>, signer: &Keypair) -
 #[test]
 fn step_1_mint_to_with_the_new_account_list_works_before_and_after_the_upgrade() {
     // Callers can switch to the new account list before the upgrade: the deployed
-    // program ignores the nine extra accounts and mints the same amount.
+    // program ignores the trailing accounts and mints the same amount.
     let mut world = World::at(Stage::Mainnet);
     let boss = world.boss();
     let old_list = |fork: &Fork| {
         let mut instruction = mint_to(&fork.boss.pubkey(), 5_000_000_000).remove(0);
-        instruction
-            .accounts
-            .truncate(instruction.accounts.len() - 9);
+        instruction.accounts.truncate(15);
         instruction
     };
     let new_list = |fork: &Fork| mint_to(&fork.boss.pubkey(), 5_000_000_000).remove(0);
@@ -478,6 +476,32 @@ fn step_5_the_pricer_is_an_exact_copy_and_cannot_be_edited_before_the_switch() {
 // ---------------------------------------------- C. both systems side by side
 
 #[test]
+fn step_10_copies_the_legacy_prop_amm_sell_minimum_to_its_own_fee_config() {
+    let world = World::at(Stage::SideBySide);
+    let legacy_pair = find_prop_amm_pair_state_pda(&find_offer_pda(&USDG, &ONYC).0).0;
+    let legacy: PropAmmPairState = world.fork.read(&legacy_pair);
+    assert!(legacy.minimum_sell_haircut_onyc > 0);
+
+    let sell: OfferConfig = world.fork.read(&offers::amm_sell());
+    let sell_fee: FeeConfig = world.fork.read(&sell.fee_config);
+    assert_eq!(
+        sell_fee.minimum_fee_amount,
+        legacy.minimum_sell_haircut_onyc
+    );
+
+    for parts in mirror_offers(&world.fork) {
+        let address = offer_config(&parts.token_in, &parts.token_out, parts.instance);
+        if address == offers::amm_sell() {
+            continue;
+        }
+        let offer: OfferConfig = world.fork.read(&address);
+        let fee: FeeConfig = world.fork.read(&offer.fee_config);
+        assert_ne!(offer.fee_config, sell.fee_config);
+        assert_eq!(fee.minimum_fee_amount, 0, "offer {address}");
+    }
+}
+
+#[test]
 fn legacy_and_modular_buys_give_the_same_result_at_every_size() {
     let mut world = accruing(Stage::SideBySide);
     let user = world.trader(USER, FUNDS);
@@ -560,7 +584,7 @@ fn legacy_redemptions_and_modular_fulfillment_requests_give_the_same_result() {
                     &offer,
                     &who,
                     1,
-                    amount,
+                    remaining_request_input(&w.fork, &offer, &who, 1),
                     w.multisig,
                 );
                 w.fork.send_v0(&[fill], &[&worker])
@@ -798,7 +822,7 @@ fn every_trade_leaves_the_market_stats_as_a_refresh_would() {
         &offer,
         &who,
         9,
-        2_000_000_000,
+        remaining_request_input(&world.fork, &offer, &who, 9),
         world.multisig,
     );
     world.fork.must_v0(&[fill], &[&worker]);
@@ -869,6 +893,63 @@ fn step_6_exclusions_changed_through_the_modular_instruction_reach_both_systems(
 }
 
 #[test]
+fn mint_to_excluded_boss_preserves_circulating_supply_before_and_after_buffer_switch() {
+    let amount = 1_000_000_000;
+    for stage in [Stage::SideBySide, Stage::Switched] {
+        let mut world = World::at(stage);
+        let boss = world.boss();
+        let who = boss.pubkey();
+        let mint = |world: &World| {
+            if stage == Stage::Switched {
+                mint_to_full(&world.fork, &who, amount, world.multisig)
+            } else {
+                mint_to(&who, amount).remove(0)
+            }
+        };
+        // Ensure the boss ATA exists before configuring it as an exclusion.
+        let instruction = mint(&world);
+        world.fork.must_v0(&[instruction], &[&boss]);
+        let boss_ata = ata(&who, &ONYC);
+        world.boss_each(vec![set_exclusions(&who, &[boss_ata])]);
+
+        let before: ManagedTokenSupplyExclusions = world.fork.read(&exclusions(&ONYC));
+        if stage == Stage::SideBySide {
+            // Legacy refresh observes holdings absent from the modular cache.
+            let trader = world.trader(USER, FUNDS);
+            set_and_refresh_circulating_supply_exclusions(
+                &mut world.fork.svm,
+                &boss,
+                &ONYC,
+                &[who, trader.pubkey()],
+            );
+        }
+        let legacy_pda = find_circulating_supply_excluded_balance_pda().0;
+        let legacy_before: onreapp::state::CirculatingSupplyExcludedBalance =
+            world.fork.read(&legacy_pda);
+        if stage == Stage::SideBySide {
+            assert_ne!(before.excluded_amount, legacy_before.amount);
+        }
+        let circulating = world.fork.supply(&ONYC)
+            - if stage == Stage::SideBySide {
+                legacy_before.amount
+            } else {
+                before.excluded_amount
+            };
+        world.fork.advance(1);
+        let instruction = mint(&world);
+        world.fork.must_v0(&[instruction], &[&boss]);
+
+        let after: ManagedTokenSupplyExclusions = world.fork.read(&exclusions(&ONYC));
+        let legacy: onreapp::state::CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+        assert_eq!(after.excluded_amount, before.excluded_amount + amount);
+        assert_eq!(after.last_updated_slot, before.last_updated_slot);
+        assert_eq!(legacy.amount, legacy_before.amount + amount);
+        assert_eq!(legacy.last_updated_slot, legacy_before.last_updated_slot);
+        assert_eq!(stats(&world.fork).circulating_supply, circulating);
+    }
+}
+
+#[test]
 fn one_client_build_serves_every_stage_from_side_by_side_to_the_multisig() {
     // Step 12: a client passes both BUFFER account sets, both MarketStats accounts
     // and the prepared multisig from day one. The same account list then works
@@ -877,16 +958,17 @@ fn one_client_build_serves_every_stage_from_side_by_side_to_the_multisig() {
     let user = world.trader(USER, FUNDS);
     let who = user.pubkey();
     let offers = [
-        offers::buy(&USDC),
-        offers::buy(&USDG),
-        offers::buy_approved(&USDC),
-        offers::amm_buy(),
-        offers::amm_sell(),
+        (offers::buy(&USDC), 1_000_000_000),
+        (offers::buy(&USDG), 1_000_000_000),
+        (offers::buy_approved(&USDC), 1_000_000_000),
+        (offers::amm_buy(), 1_000_000_000),
+        // The sell amount must cover the copied legacy minimum fee.
+        (offers::amm_sell(), 2_500_000_000),
     ];
     let lists = |world: &World| -> Vec<Vec<solana_sdk::instruction::AccountMeta>> {
         offers
             .iter()
-            .map(|offer| take(&world.fork, world.take(offer, &who, 1_000_000_000)).accounts)
+            .map(|(offer, amount)| take(&world.fork, world.take(offer, &who, *amount)).accounts)
             .collect()
     };
     let shipped = lists(&world);
@@ -897,9 +979,9 @@ fn one_client_build_serves_every_stage_from_side_by_side_to_the_multisig() {
             shipped,
             "{stage:?}: the account list changed"
         );
-        for offer in offers {
+        for (offer, amount) in offers {
             world.fork.advance(600);
-            let take_offer = world.take(&offer, &who, 1_000_000_000);
+            let take_offer = world.take(&offer, &who, amount);
             // The whole transaction, approval included, fits one packet.
             let (verify, message) = approval(&world.fork, &world.approver, &who);
             let mut signed = take_offer.clone();

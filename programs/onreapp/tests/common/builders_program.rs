@@ -393,6 +393,8 @@ pub fn build_mint_to_ix_for_offer(
     let (mint_authority_pda, _) = find_mint_authority_pda();
     let (market_stats_pda, _) = find_market_stats_pda();
     let (excluded_balance_pda, _) = find_circulating_supply_excluded_balance_pda();
+    let (supply_exclusions_pda, _) =
+        Pubkey::find_program_address(&[b"supply_exclusions", onyc_mint.as_ref()], &PROGRAM_ID);
     let buffer_state_pda = find_buffer_state_pda().0;
     let boss_onyc_ata = derive_ata(boss, onyc_mint, token_program);
     let buffer_vault_onyc = derive_ata(
@@ -426,10 +428,10 @@ pub fn build_mint_to_ix_for_offer(
             AccountMeta::new(management_fee_vault_onyc, false),
             AccountMeta::new(performance_fee_vault_onyc, false),
             AccountMeta::new(market_stats_pda, false),
-            AccountMeta::new_readonly(excluded_balance_pda, false),
+            AccountMeta::new(excluded_balance_pda, false),
             // Per-mint accounts, `None` until the ONyc BUFFER switch: managed token,
             // mint multisig, BUFFER state, Pricer, reserve/management/performance ATAs,
-            // selected market stats, supply exclusions.
+            // and selected market stats.
             AccountMeta::new_readonly(PROGRAM_ID, false),
             AccountMeta::new_readonly(PROGRAM_ID, false),
             AccountMeta::new_readonly(PROGRAM_ID, false),
@@ -438,7 +440,8 @@ pub fn build_mint_to_ix_for_offer(
             AccountMeta::new_readonly(PROGRAM_ID, false),
             AccountMeta::new_readonly(PROGRAM_ID, false),
             AccountMeta::new_readonly(PROGRAM_ID, false),
-            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new(supply_exclusions_pda, false),
+            AccountMeta::new_readonly(find_circulating_supply_excluded_accounts_pda().0, false),
         ],
         data,
     }

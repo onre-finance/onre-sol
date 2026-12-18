@@ -252,7 +252,7 @@ Sources: [EVM exclusions][e-config], [EVM market calculations][e-stats],
 
 ## 8. Worker requests and approvals
 
-Both escrow gross input, allow partial fills at the price and fee current at
+The pinned revisions compared here both escrow gross input, allow partial fills at the price and fee current at
 each fill, and let the user or worker cancel the remaining request while the
 kill switch is active. Neither request creation locks the eventual execution price.
 
@@ -267,6 +267,9 @@ in either direction. Permissionless worker fills settle directly from escrow,
 without the instant-flow intermediary. Closure refunds request/ATA rent to the
 user. Cancellation returns the whole escrow, including unsolicited surplus;
 a full fill sends any unsolicited surplus to the fee vault before closing.
+
+For Solana's later upfront fee and output ATA recreation, see
+[Worker fulfillment requests](MODULAR_TAKE_OFFER.md#worker-fulfillment-requests).
 
 Instant permissioned approvals also differ in encoding: EVM uses EIP-712
 ECDSA signatures with chain ID and Diamond address in the domain. Solana uses an

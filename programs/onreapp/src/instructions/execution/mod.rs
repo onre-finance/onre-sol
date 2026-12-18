@@ -14,4 +14,5 @@ mod validation;
 pub use accounts::*;
 pub use buffer::ManagedTokenBufferAccruedEvent;
 pub(crate) use permissions::authorize;
+pub(crate) use quote::configured_input_fee;
 pub use take_offer::*;

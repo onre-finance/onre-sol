@@ -56,6 +56,8 @@ provides [modular offer execution](docs/MODULAR_TAKE_OFFER.md), currently for
 permissioned and permissionless NAV offers plus permissionless Prop AMM in both
 directions. Prop AMM applies its curve symmetrically to buys and sells. NAV offers
 can explicitly link the matching pair tracker for pressure relief without changing pricing.
+Worker offers [charge the configured input fee at request creation](docs/MODULAR_TAKE_OFFER.md#worker-fulfillment-requests)
+and escrow net input for partial or full fills at the current price.
 Buy offers can refill a selected Liquidity VaultConfig target before issuance. Permissionless
 execution uses the existing intermediary PDA and requires no approval.
 Offers independently select [source and destination vaults](docs/OFFER_VAULT_ROLES.md).
@@ -152,6 +154,9 @@ Read NAV, APY, signed NAV adjustment, circulating supply, and TVL directly from
 `["market_stats"]` over RPC (`pnpm cli market fetch --json`). This is a cached
 snapshot of `state.main_offer`; check `last_updated_at` and `last_updated_slot`.
 Refresh the excluded-balance cache first if its underlying holdings changed.
+`mint_to` adds amounts minted into excluded boss or BUFFER ATAs to the applicable
+caches before refreshing market stats. Each cache retains its last full refresh
+time and slot.
 The seven market getter instructions have been removed on this branch; migrate
 their callers before deploying this build. The PDA layout and refresh instruction
 are unchanged. See [the integration guide](docs/INTEGRATION_GUIDE.md) for units,

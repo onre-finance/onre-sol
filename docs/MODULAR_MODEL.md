@@ -113,7 +113,7 @@ entry, have the smallest.
 | ConfigurableVault | VaultConfig | Kind, instance ID, withdrawal destination, refill target, refill share (Solana-only), bump, hard-wall target (Solana-only). |
 | BufferState | ManagedTokenBufferState | Managed mint, three vault references, supply baseline, watermark, accrual time, APR, fee settings, bump. |
 | OfferConfig | OfferConfig | Directed mint pair, instance ID, access, execution, direction, pricer/quoter/pressure-state/fee/proceeds/source/destination references, decimals, enabled, bump. |
-| FulfillmentRequest | FulfillmentRequest | Offer, user, numeric request ID, gross input, fulfilled gross input, bump. |
+| FulfillmentRequest | FulfillmentRequest | Offer, user, numeric request ID, net escrowed input, fulfilled net input, bump. |
 | Excluded-supply mappings | ManagedTokenSupplyExclusions | Managed mint, up to 20 token-account addresses, active count, cached excluded amount with update time and slot, bump. EVM reads balances live; Solana caches them (see [Supply exclusions](MODULAR_TAKE_OFFER.md#supply-exclusions)). |
 | MarketStats | Existing `state::MarketStats` account, selected per mint by `ManagedTokenConfig::market_stats` | APY, circulating supply, NAV, NAV adjustment, TVL, timestamp, slot, bump. |
 
@@ -281,9 +281,9 @@ choices; changing the reference does not change the offer ID.
 An offer has two independent modes. `access` decides who may trade:
 `Permissioned` users with an approver-signed approval, or `Permissionless` anyone.
 `execution` decides how: `Instant` in `take_offer`, or `Worker` through escrowed
-fulfillment requests that the worker fills. Execution changes only how a trade
-settles: a fill uses the offer's quoter, fee, direction and custody exactly as
-`take_offer` would. EVM's single `OfferFlow` enum maps to (Permissioned, Instant),
+fulfillment requests that the worker fills. Worker requests pay the configured
+fee at creation. A fill uses the offer's current quoter, direction and custody
+on the net escrow input. EVM's single `OfferFlow` enum maps to (Permissioned, Instant),
 (Permissionless, Instant) and (Permissioned, Worker, NAV sells only); Solana lifts
 the Worker restriction. Neither mode restricts the quoter: any offer may select
 `Nav` or a pair-matching `PropAmm`, and offers of different modes can share one
@@ -368,9 +368,10 @@ the EVM ManagedToken supply-change callback. Issuance limits therefore live in
 ManagedTokenConfig and constrain program-controlled paths only.
 
 Worker requests refer directly to their worker OfferConfig; no separate redemption
-offer exists in the target model. Each request escrows gross input in its own ATA,
-supports partial fulfillment, and resolves current price and fees at each fill.
-Its `u64` ID matches EVM; legacy UUID request IDs remain unchanged. The user pays
+offer exists in the target model. Each request charges the configured input fee,
+including its minimum, at creation and escrows net input in its own ATA. Partial
+fills use the current price. Cancellation returns the remainder of the escrow
+and the fee stays in the Fee vault. Its `u64` ID matches EVM; legacy UUID request IDs remain unchanged. The user pays
 the request and escrow rent and gets it back when the request closes (fully filled
 or cancelled). See MODULAR_TAKE_OFFER.md, "Worker fulfillment requests".
 

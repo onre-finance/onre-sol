@@ -677,7 +677,12 @@ pub fn permission_table() -> Vec<Row> {
                 &offers::redeem(&USDC),
                 &victim(),
                 PENDING_REQUEST,
-                3_000_000_000,
+                remaining_request_input(
+                    &w.fork,
+                    &offers::redeem(&USDC),
+                    &victim(),
+                    PENDING_REQUEST,
+                ),
                 w.multisig,
             )]
         }),

@@ -49,6 +49,92 @@ const THIRTY_DAYS_SECONDS: u64 = 2_592_000;
 const ONE_YEAR_SECONDS: u64 = 31_536_000;
 const NAV_AFTER_ONE_YEAR_AT_5_PERCENT_APR: u64 = 1_051_411_506;
 
+#[test]
+fn test_mint_to_excluded_boss_updates_circulating_supply() {
+    let (mut svm, payer, _, onyc_mint, _) = setup_buffer_context(250_000, 0, 100, 1_000);
+    let boss = payer.pubkey();
+    let main_offer = read_state(&svm).main_offer;
+    let reserve = find_reserve_vault_authority_pda().0;
+    let management = find_management_fee_vault_pda().0;
+    let performance = find_performance_fee_vault_pda().0;
+    set_and_refresh_circulating_supply_exclusions(
+        &mut svm,
+        &payer,
+        &onyc_mint,
+        &[boss, reserve, performance],
+    );
+    let management_ata = derive_ata(&management, &onyc_mint, &TOKEN_PROGRAM_ID);
+    let before_management = get_token_balance(&svm, &management_ata);
+
+    let supply_before = get_mint_supply(&svm, &onyc_mint);
+    let amount = 100_000_000;
+    advance_clock_by(&mut svm, THIRTY_DAYS_SECONDS);
+    let mint =
+        build_mint_to_ix_for_offer(&boss, &onyc_mint, amount, &TOKEN_PROGRAM_ID, &main_offer);
+    send_tx(&mut svm, &[mint], &[&payer]).unwrap();
+
+    let supply_after = get_mint_supply(&svm, &onyc_mint);
+    assert!(supply_after > supply_before + amount);
+    assert_eq!(read_buffer_state(&svm).previous_supply, supply_after);
+    let stats = read_market_stats(&svm);
+    let management_delta = get_token_balance(&svm, &management_ata) - before_management;
+    assert!(management_delta > 0);
+    assert_eq!(stats.circulating_supply, management_delta);
+    assert_eq!(stats.tvl, management_delta);
+}
+
+#[test]
+fn test_mint_to_initializes_unrefreshed_legacy_exclusion_cache() {
+    let (mut svm, payer, _, onyc_mint, _) = setup_buffer_context(50_000, 50_000, 0, 0);
+    let boss = payer.pubkey();
+    let main_offer = read_state(&svm).main_offer;
+    let cache_pda = find_circulating_supply_excluded_balance_pda().0;
+    assert!(svm.get_account(&cache_pda).is_none());
+    let reserve = find_reserve_vault_authority_pda().0;
+    let reserve_ata = derive_ata(&reserve, &onyc_mint, &TOKEN_PROGRAM_ID);
+    assert_eq!(get_token_balance(&svm, &reserve_ata), 0);
+    let reserve_balance = 123_000_000;
+    create_token_account(&mut svm, &onyc_mint, &reserve, reserve_balance);
+    let set = build_set_circulating_supply_excluded_accounts_ix(&boss, &[boss, reserve]);
+    send_tx(&mut svm, &[set], &[&payer]).unwrap();
+
+    let amount = 100_000_000;
+    let mint =
+        build_mint_to_ix_for_offer(&boss, &onyc_mint, amount, &TOKEN_PROGRAM_ID, &main_offer);
+    send_tx(&mut svm, &[mint], &[&payer]).unwrap();
+
+    assert!(svm.get_account(&cache_pda).is_some());
+    assert_eq!(get_token_balance(&svm, &reserve_ata), reserve_balance);
+    assert_eq!(read_market_stats(&svm).circulating_supply, 0);
+}
+
+#[test]
+fn test_mint_to_requires_full_refresh_if_legacy_excluded_account_is_missing() {
+    let (mut svm, payer, _, onyc_mint, other) = setup_buffer_context(50_000, 50_000, 0, 0);
+    let boss = payer.pubkey();
+    let main_offer = read_state(&svm).main_offer;
+    let owners = [boss, other.pubkey()];
+    create_token_account(&mut svm, &onyc_mint, &owners[1], 123_000_000);
+    let set = build_set_circulating_supply_excluded_accounts_ix(&boss, &owners);
+    send_tx(&mut svm, &[set], &[&payer]).unwrap();
+
+    let amount = 100_000_000;
+    let mint =
+        build_mint_to_ix_for_offer(&boss, &onyc_mint, amount, &TOKEN_PROGRAM_ID, &main_offer);
+    let supply = get_mint_supply(&svm, &onyc_mint);
+    let failure = send_tx(&mut svm, &[mint.clone()], &[&payer]).unwrap_err();
+    assert!(failure
+        .meta
+        .logs
+        .iter()
+        .any(|log| log.contains("MissingExcludedTokenAccount")));
+    assert_eq!(get_mint_supply(&svm, &onyc_mint), supply);
+
+    refresh_circulating_supply_excluded_balance(&mut svm, &payer, &onyc_mint, &owners);
+    send_tx(&mut svm, &[mint], &[&payer]).unwrap();
+    assert_eq!(read_market_stats(&svm).circulating_supply, 0);
+}
+
 fn setup_buffer_context(
     gross_yield: u64,
     current_yield: u64,

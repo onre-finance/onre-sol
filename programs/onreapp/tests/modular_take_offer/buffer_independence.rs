@@ -324,7 +324,7 @@ fn mint_to_ix(f: &Fixture, amount: u64, per_mint: Option<Pubkey>) -> Instruction
     if let Some(buffer_state) = per_mint {
         let [reserve, management, performance] = f.buffer_vaults();
         let len = instruction.accounts.len();
-        instruction.accounts.truncate(len - 9);
+        instruction.accounts.truncate(len - 10);
         let multisig = f.mint_multisig().unwrap_or(PROGRAM_ID);
         instruction.accounts.extend([
             AccountMeta::new_readonly(managed(f.mint), false),
@@ -335,7 +335,8 @@ fn mint_to_ix(f: &Fixture, amount: u64, per_mint: Option<Pubkey>) -> Instruction
             AccountMeta::new(derive_ata(&management, &f.mint, &f.token_program), false),
             AccountMeta::new(derive_ata(&performance, &f.mint, &f.token_program), false),
             AccountMeta::new(f.market_stats(), false),
-            AccountMeta::new_readonly(exclusions(f.mint), false),
+            AccountMeta::new(exclusions(f.mint), false),
+            AccountMeta::new_readonly(PROGRAM_ID, false), // Legacy owner list.
         ]);
     }
     instruction
@@ -352,6 +353,7 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     for instruction in [
         build_initialize_buffer_ix(&boss, &main, &f.mint),
         build_set_buffer_gross_yield_ix(&boss, &main, &f.mint, 50_000),
+        build_set_buffer_fee_config_ix(&boss, &main, &f.mint, 100, 1_000, false),
     ] {
         send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     }
@@ -406,7 +408,17 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
 
     // The per-mint BUFFER accrues up to now, then its baseline moves to the post-mint
     // supply; the retired singleton stays as it was at the switch.
+    let [reserve, management, performance] = f.buffer_vaults();
+    let excluded =
+        [boss, reserve, performance].map(|owner| derive_ata(&owner, &f.mint, &f.token_program));
+    let instruction = set_exclusions_ix(&f.svm, boss, f.mint, &excluded);
+    send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     let before = get_mint_supply(&f.svm, &f.mint);
+    let before_excluded = excluded
+        .iter()
+        .map(|ata| get_token_balance(&f.svm, ata))
+        .sum::<u64>();
+    let before_management = f.balance(f.mint, management, f.token_program);
     let instruction = mint_to_ix(&f, amount, Some(per_mint));
     send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     let minted = get_mint_supply(&f.svm, &f.mint);
@@ -419,6 +431,17 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     let stats: MarketStats = read(&f.svm, find_market_stats_pda().0);
     assert_eq!(stats.nav, 2_000_000_000);
     assert_eq!(stats.last_updated_at, get_clock_time(&f.svm) as i64);
+    let management_delta = f.balance(f.mint, management, f.token_program) - before_management;
+    assert!(management_delta > 0);
+    let after_excluded = excluded
+        .iter()
+        .map(|ata| get_token_balance(&f.svm, ata))
+        .sum::<u64>();
+    assert_eq!(
+        after_excluded - before_excluded,
+        minted - before - management_delta
+    );
+    assert_eq!(stats.circulating_supply, minted - after_excluded);
 
     // Nothing is accrued twice: settling right after the mint mints nothing.
     settle(&mut f);
