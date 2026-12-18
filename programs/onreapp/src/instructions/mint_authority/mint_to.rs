@@ -11,11 +11,16 @@ use crate::instructions::market_info::{
 };
 use crate::instructions::offer::offer_utils::should_accrue_onyc_mint;
 use crate::instructions::Offer;
-use crate::model::{seeds::MANAGED_TOKEN, ManagedTokenConfig, Pricer};
-use crate::state::State;
+use crate::model::{
+    seeds::{MANAGED_TOKEN, SUPPLY_EXCLUSIONS},
+    ManagedTokenConfig, ManagedTokenSupplyExclusions, Pricer,
+};
+use crate::state::{CirculatingSupplyExcludedAccounts, CirculatingSupplyExcludedBalance, State};
 use crate::utils::token_utils::mint_tokens;
+use crate::utils::{load_optional_pda_account, load_or_init_pda_account, store_pda_account};
+use crate::OnreError;
 use anchor_lang::{prelude::*, solana_program::program_option::COption};
-use anchor_spl::associated_token::AssociatedToken;
+use anchor_spl::associated_token::{get_associated_token_address_with_program_id, AssociatedToken};
 use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 
 /// Event emitted when ONyc tokens are successfully minted to the boss account
@@ -110,12 +115,11 @@ pub struct MintTo<'info> {
     #[account(mut)]
     pub market_stats: UncheckedAccount<'info>,
 
-    /// CHECK: PDA validation and data loading are handled by market stats refresh.
+    /// CHECK: Canonical legacy exclusion cache; parsed when adjusted or read.
+    #[account(mut, seeds = [seeds::CIRCULATING_SUPPLY_EXCLUDED_BALANCE], bump)]
     pub circulating_supply_excluded_balance: UncheckedAccount<'info>,
 
-    // After `switch_onyc_buffer_to_per_mint`, ONyc mints like a modular path: these
-    // accounts are required then and ignored before (pass `None`, i.e. the program
-    // id, until the switch).
+    // Per-mint BUFFER and stats accounts are used after the switch.
     /// ONyc's `ManagedTokenConfig`: per-mint caps and the configured mint multisig.
     #[account(
         seeds = [MANAGED_TOKEN, onyc_mint.key().as_ref()],
@@ -152,8 +156,13 @@ pub struct MintTo<'info> {
     #[account(mut)]
     pub managed_market_stats: Option<UncheckedAccount<'info>>,
 
-    /// CHECK: ONyc's `["supply_exclusions", onyc_mint]`, validated by the refresh.
-    pub supply_exclusions: Option<UncheckedAccount<'info>>,
+    /// CHECK: Canonical per-mint exclusion cache; it may be uninitialized before the switch.
+    #[account(mut, seeds = [SUPPLY_EXCLUSIONS, onyc_mint.key().as_ref()], bump)]
+    pub supply_exclusions: UncheckedAccount<'info>,
+
+    /// CHECK: Canonical legacy owner list, required before the switch even if uninitialized.
+    #[account(seeds = [seeds::CIRCULATING_SUPPLY_EXCLUDED_ACCOUNTS], bump)]
+    pub legacy_excluded_accounts: Option<UncheckedAccount<'info>>,
 }
 
 impl<'info> MintTo<'info> {
@@ -191,6 +200,195 @@ impl<'info> MintTo<'info> {
             mint_multisig: self.mint_multisig.as_ref(),
         })
     }
+
+    /// Apply known mint deltas. Keep the time and slot of the last full refresh.
+    fn update_supply_exclusions(
+        &self,
+        program_id: &Pubkey,
+        boss_amount: u64,
+        buffer_amounts: [u64; 3],
+        legacy_balance_bump: u8,
+    ) -> Result<()> {
+        let legacy_active = self.state.onyc_legacy_buffer_active();
+        let buffer_accounts = if legacy_active {
+            [
+                self.buffer_accounts.reserve_vault_onyc_account_info(),
+                self.buffer_accounts
+                    .management_fee_vault_onyc_account_info(),
+                self.buffer_accounts
+                    .performance_fee_vault_onyc_account_info(),
+            ]
+        } else {
+            let buffer = self.per_mint_buffer()?;
+            [
+                buffer.reserve_token.to_account_info(),
+                buffer.management_token.to_account_info(),
+                buffer.performance_token.to_account_info(),
+            ]
+        };
+        let mints = [
+            (self.boss_onyc_account.to_account_info(), boss_amount),
+            (buffer_accounts[0].clone(), buffer_amounts[0]),
+            (buffer_accounts[1].clone(), buffer_amounts[1]),
+            (buffer_accounts[2].clone(), buffer_amounts[2]),
+        ];
+
+        let modular_delta = self.update_modular_exclusion_cache(program_id, &mints)?;
+        let legacy_account = self.circulating_supply_excluded_balance.to_account_info();
+        let uninitialized = legacy_account.data_is_empty();
+        let amount = if legacy_active {
+            let Some(excluded) = self.load_legacy_excluded_accounts(program_id)? else {
+                return Ok(());
+            };
+            if uninitialized {
+                if excluded
+                    .owners
+                    .iter()
+                    .all(|owner| *owner == Pubkey::default())
+                {
+                    return Ok(());
+                }
+                // Initialization must establish a complete baseline, including
+                // excluded accounts that received nothing in the current mint.
+                self.initial_legacy_excluded_balance(&excluded, &mints)?
+            } else {
+                self.legacy_exclusion_delta(&excluded, &mints)?
+            }
+        } else {
+            // Modular configuration initializes this cache and governs membership
+            // after the switch.
+            if modular_delta == 0 {
+                return Ok(());
+            }
+            require!(
+                !uninitialized,
+                OnreError::InvalidCirculatingSupplyExcludedBalanceData
+            );
+            modular_delta
+        };
+        if amount == 0 && !uninitialized {
+            return Ok(());
+        }
+        let mut legacy = load_or_init_pda_account::<CirculatingSupplyExcludedBalance>(
+            &legacy_account,
+            &self.boss.to_account_info(),
+            &self.system_program.to_account_info(),
+            program_id,
+            legacy_balance_bump,
+        )?;
+        legacy.amount = legacy
+            .amount
+            .checked_add(amount)
+            .ok_or(OnreError::MathOverflow)?;
+        store_pda_account(&legacy_account, &legacy)
+    }
+
+    fn update_modular_exclusion_cache(
+        &self,
+        program_id: &Pubkey,
+        mints: &[(AccountInfo<'info>, u64)],
+    ) -> Result<u64> {
+        let modular_account = self.supply_exclusions.to_account_info();
+        let Some(mut cache) = load_optional_pda_account::<ManagedTokenSupplyExclusions>(
+            &modular_account,
+            program_id,
+            OnreError::InvalidCirculatingSupplyExcludedBalanceOwner.into(),
+            OnreError::InvalidCirculatingSupplyExcludedBalanceData.into(),
+        )?
+        else {
+            require!(
+                self.state.onyc_legacy_buffer_active(),
+                OnreError::SupplyExclusionsRequired
+            );
+            return Ok(0);
+        };
+        let delta = mints
+            .iter()
+            .filter(|(account, _)| cache.active().contains(account.key))
+            .try_fold(0_u64, |total, (_, amount)| {
+                total.checked_add(*amount).ok_or(OnreError::MathOverflow)
+            })?;
+        if delta != 0 {
+            cache.excluded_amount = cache
+                .excluded_amount
+                .checked_add(delta)
+                .ok_or(OnreError::MathOverflow)?;
+            store_pda_account(&modular_account, &cache)?;
+        }
+        Ok(delta)
+    }
+
+    fn load_legacy_excluded_accounts(
+        &self,
+        program_id: &Pubkey,
+    ) -> Result<Option<CirculatingSupplyExcludedAccounts>> {
+        let accounts = self
+            .legacy_excluded_accounts
+            .as_ref()
+            .ok_or(OnreError::InvalidCirculatingSupplyExcludedAccounts)?;
+        load_optional_pda_account(
+            &accounts.to_account_info(),
+            program_id,
+            OnreError::InvalidCirculatingSupplyExcludedAccounts.into(),
+            OnreError::InvalidCirculatingSupplyExcludedAccounts.into(),
+        )
+    }
+
+    fn legacy_exclusion_delta(
+        &self,
+        excluded: &CirculatingSupplyExcludedAccounts,
+        mints: &[(AccountInfo<'info>, u64)],
+    ) -> Result<u64> {
+        let mut delta = 0_u64;
+        for (destination, amount) in mints.iter().filter(|(_, amount)| *amount != 0) {
+            // The token program has minted only into validated ATAs.
+            let token = TokenAccount::try_deserialize(&mut &destination.try_borrow_data()?[..])?;
+            if excluded.owners.contains(&token.owner) {
+                delta = delta.checked_add(*amount).ok_or(OnreError::MathOverflow)?;
+            }
+        }
+        Ok(delta)
+    }
+
+    fn initial_legacy_excluded_balance(
+        &self,
+        excluded: &CirculatingSupplyExcludedAccounts,
+        mints: &[(AccountInfo<'info>, u64)],
+    ) -> Result<u64> {
+        let mint = self.onyc_mint.key();
+        let token_program = self.token_program.key();
+        let mut total = 0_u64;
+        for (index, owner) in excluded.owners.iter().enumerate() {
+            if *owner == Pubkey::default() {
+                continue;
+            }
+            require!(
+                !excluded.owners[..index].contains(owner),
+                OnreError::DuplicateExcludedAccountOwner
+            );
+            let expected =
+                get_associated_token_address_with_program_id(owner, &mint, &token_program);
+            let (account, _) = mints
+                .iter()
+                .find(|(account, _)| account.key == &expected)
+                .ok_or(OnreError::MissingExcludedTokenAccount)?;
+            if account.data_is_empty() && *account.owner == System::id() {
+                continue;
+            }
+            require_keys_eq!(
+                *account.owner,
+                token_program,
+                OnreError::InvalidExcludedTokenAccount
+            );
+            let token = TokenAccount::try_deserialize(&mut &account.try_borrow_data()?[..])?;
+            require_keys_eq!(token.mint, mint, OnreError::InvalidExcludedTokenAccount);
+            require_keys_eq!(token.owner, *owner, OnreError::InvalidExcludedTokenAccount);
+            total = total
+                .checked_add(token.amount)
+                .ok_or(OnreError::MathOverflow)?;
+        }
+        Ok(total)
+    }
 }
 
 /// Mints new ONyc tokens directly to the boss's account
@@ -210,6 +408,8 @@ impl<'info> MintTo<'info> {
 /// under ONyc's `ManagedTokenConfig` caps with the configured program minter, and
 /// refreshes market stats from the canonical Pricer, so it keeps working after the
 /// legacy offers' vectors are deleted.
+/// Mints into excluded boss and BUFFER ATAs increase the relevant cached excluded
+/// balances before market stats are refreshed. The BUFFER baseline uses total supply.
 ///
 /// # Arguments
 /// * `ctx` - The instruction context containing validated accounts
@@ -234,9 +434,15 @@ pub fn mint_to(mut ctx: Context<MintTo>, amount: u64) -> Result<()> {
             &ctx.accounts.main_offer.to_account_info(),
             &ctx.accounts.state,
         )?;
-        mint_with_legacy_buffer(&mut ctx, &offer, amount)?;
+        let buffer_amounts = mint_with_legacy_buffer(&mut ctx, &offer, amount)?;
         ctx.accounts.onyc_mint.reload()?;
         let a = &ctx.accounts;
+        a.update_supply_exclusions(
+            ctx.program_id,
+            amount,
+            buffer_amounts,
+            ctx.bumps.circulating_supply_excluded_balance,
+        )?;
         refresh_market_stats_pda(
             &offer,
             &a.onyc_mint,
@@ -247,7 +453,13 @@ pub fn mint_to(mut ctx: Context<MintTo>, amount: u64) -> Result<()> {
             ctx.program_id,
         )?;
     } else {
-        mint_with_per_mint_buffer(&mut ctx, amount)?;
+        let buffer_amounts = mint_with_per_mint_buffer(&mut ctx, amount)?;
+        ctx.accounts.update_supply_exclusions(
+            ctx.program_id,
+            amount,
+            buffer_amounts,
+            ctx.bumps.circulating_supply_excluded_balance,
+        )?;
         refresh_per_mint_market_stats(&ctx)?;
     }
 
@@ -269,7 +481,7 @@ fn mint_with_legacy_buffer<'a, 'info>(
     ctx: &mut Context<'a, MintTo<'info>>,
     offer: &Offer,
     amount: u64,
-) -> Result<()> {
+) -> Result<[u64; 3]> {
     let buffer_is_initialized = ctx
         .accounts
         .buffer_accounts
@@ -322,8 +534,13 @@ fn mint_with_legacy_buffer<'a, 'info>(
             post_mint_supply,
             accrual.timestamp,
         )?;
+        return Ok([
+            accrual.reserve_mint_amount,
+            accrual.management_fee_mint_amount,
+            accrual.performance_fee_mint_amount,
+        ]);
     }
-    Ok(())
+    Ok([0; 3])
 }
 
 /// After the switch: accrue the per-mint BUFFER up to now, mint with the configured
@@ -332,7 +549,7 @@ fn mint_with_legacy_buffer<'a, 'info>(
 fn mint_with_per_mint_buffer<'a, 'info>(
     ctx: &mut Context<'a, MintTo<'info>>,
     amount: u64,
-) -> Result<()> {
+) -> Result<[u64; 3]> {
     let now = Clock::get()?.unix_timestamp;
     let bump = ctx.bumps.mint_authority;
     let (max_supply, max_mint) = ctx
@@ -341,7 +558,7 @@ fn mint_with_per_mint_buffer<'a, 'info>(
         .as_ref()
         .ok_or(crate::OnreError::PerMintBufferAccountsRequired)?
         .mint_limits();
-    let accrued = modular_accrual::accrue(
+    let accrued = modular_accrual::accrue_with_mint_amounts(
         ctx.program_id,
         &ctx.accounts.per_mint_buffer()?,
         bump,
@@ -364,10 +581,10 @@ fn mint_with_per_mint_buffer<'a, 'info>(
     }
     ctx.accounts.onyc_mint.reload()?;
 
-    if accrued {
+    if accrued.is_some() {
         modular_accrual::store_post_supply(ctx.program_id, &ctx.accounts.per_mint_buffer()?, now)?;
     }
-    Ok(())
+    Ok(accrued.unwrap_or_default())
 }
 
 /// After the switch: report like the modular paths, from the canonical Pricer and
@@ -375,11 +592,10 @@ fn mint_with_per_mint_buffer<'a, 'info>(
 /// vectors (deleted once the legacy offers are retired).
 fn refresh_per_mint_market_stats<'a, 'info>(ctx: &Context<'a, MintTo<'info>>) -> Result<()> {
     let a = &ctx.accounts;
-    let (Some(managed_token), Some(supply_exclusions)) =
-        (a.managed_token.as_deref(), a.supply_exclusions.as_ref())
-    else {
-        return err!(crate::OnreError::PerMintBufferAccountsRequired);
-    };
+    let managed_token = a
+        .managed_token
+        .as_deref()
+        .ok_or(OnreError::PerMintBufferAccountsRequired)?;
     let legacy = a.market_stats.to_account_info();
     // An unselected (or singleton) selection never reads this account.
     let selected = a
@@ -393,7 +609,7 @@ fn refresh_per_mint_market_stats<'a, 'info>(ctx: &Context<'a, MintTo<'info>>) ->
         &a.state,
         managed_token,
         &a.onyc_mint,
-        &supply_exclusions.to_account_info(),
+        &a.supply_exclusions.to_account_info(),
         &selected,
         Some(&legacy),
         Some((&payer, &system_program)),

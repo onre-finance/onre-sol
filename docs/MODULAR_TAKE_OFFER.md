@@ -244,12 +244,13 @@ would accrue the same supply. Exactly one is active, selected by the one-way
   minter (direct or mint multisig) under ONyc's `ManagedTokenConfig` caps, stores
   the post-mint supply as the per-mint baseline, and refreshes the legacy singleton
   and ONyc's selected market stats from the canonical Pricer and per-mint supply
-  exclusions. It therefore keeps working once the main offer has no vectors. Its nine
-  trailing optional accounts (`managed_token`, `mint_multisig`,
-  `per_mint_buffer_state`, `buffer_pricer`, the three per-mint vault ATAs,
-  `managed_market_stats`, `supply_exclusions`) are `None` before the switch and
-  required after it (`PerMintBufferAccountsRequired`; `managed_market_stats` only
-  when ONyc selected a market stats account other than the singleton).
+  exclusions. It therefore keeps working once the main offer has no vectors.
+  Supply the writable `circulating_supply_excluded_balance` and
+  `supply_exclusions` PDAs in both modes. Before the switch, also supply
+  `legacy_excluded_accounts` and leave the eight per-mint BUFFER and stats
+  accounts unset. After the switch, pass `None` for `legacy_excluded_accounts`
+  and supply the per-mint BUFFER accounts. Include `mint_multisig` when configured
+  and `managed_market_stats` when ONyc selected an account other than the singleton.
 
 ### Standalone settlement and policy
 
@@ -354,8 +355,16 @@ only the cached `excluded_amount`:
 
 Both emit `ManagedTokenSupplyExclusionsUpdatedEvent` and stamp the time and slot.
 There is no on-chain staleness bound: balances moved since the last set or refresh
-are not reflected. Operators refresh on a schedule, ideally in the same transaction
-as `refresh_managed_token_market_stats`.
+may require a refresh. ONyc's `mint_to` increments each cache by the amount it
+mints into excluded boss and BUFFER ATAs. Before the switch each cache follows
+its own list, so keep the lists aligned during dual operation. After the switch
+both caches follow the modular list. The time and slot continue to identify the
+last full refresh. `mint_to` can initialize the legacy cache if every configured
+excluded owner's canonical ATA is in the instruction's boss and BUFFER accounts.
+It then sums their full balances, including ATAs that received no mint. If any
+excluded ATA is absent from the instruction, run the permissionless
+`update_circulating_supply_excluded_balance` first. Operators refresh on a
+schedule, ideally in the same transaction as `refresh_managed_token_market_stats`.
 
 Market stats, the buy refill target and the Prop AMM hard wall, and
 `burn_managed_token_for_nav_increase` subtract the cached amount, capped at current
@@ -491,39 +500,42 @@ configuration changes, vector management remains available during the kill switc
 ## Worker fulfillment requests
 
 Worker offers (`execution = Worker`) take any direction and quoter their access
-mode allows, like Instant offers; execution changes only how a trade settles. They
-port EVM `LibOnReFulfillment` (where workers are limited to NAV sells): the user
-escrows the input, the worker fills it, and either can cancel the rest.
+mode allows. The user pays the input fee and escrows the net input. The worker
+can fill the escrow in parts at the price current at each fill.
 
 - `create_fulfillment_request(request_id, input_amount, approval_message)`, by the
-  user. Requires the offer and every component it uses to be enabled, and the kill
-  switch off. Permissioned offers need the same Ed25519 approval as `take_offer`;
-  permissionless offers reject one. Escrows the gross input in the request PDA
-  `["fulfillment_request", offer_config, user, request_id_le]`'s input-mint ATA,
-  accepting that ATA if someone created it first, so its predictable address cannot
-  block an ID. Creates the user's output ATA if missing. Locks no price or fee. The
-  user pays all three accounts' rent; an ID can be reused once its request closes.
-- `fulfill_fulfillment_request(input_amount)`, by `State.worker`. Any amount up to
-  the unfilled remainder (`FulfillmentAmountExceedsRemaining` otherwise). Each fill
-  runs the shared `take_offer` pipeline on that gross input, with the escrow as
-  input and the request user's ATA as output: the offer's quoter (NAV or Prop AMM
-  curve, with its pressure recording) at the current price, its fee (the minimum
-  applies per fill), BUFFER accrual, refill targets, proceeds, mint or source
-  payout, burn, destination or haircut custody, and market stats. A fill and a
-  `take_offer` of the same input on the same configuration settle identically.
-  It takes the same accounts as `take_offer` except the user's input ATA and the
-  permissionless intermediary (the escrow is already a program account). The
-  user's output ATA must exist: fills never create it, so a user cannot make the
-  worker fund a new account per partial fill by closing it; if it is closed, fills
-  fail and the request can be cancelled. The worker pays only for a missing fee or
-  proceeds vault ATA. Emits `OfferExecutedEvent` (user = request user) and
-  `FulfillmentRequestFilledEvent`. A full fill closes the request and escrow,
-  refunding their rent to the user; any unsolicited escrow surplus goes to the
-  fee vault so it cannot block the close, reported as `surplus_amount`. Blocked by the kill switch.
+  user. Requires the offer and each configured component to be enabled and the
+  kill switch off. Neither mint may have an active or already scheduled nonzero
+  Token-2022 transfer fee. Permissioned offers require the same Ed25519 approval as
+  `take_offer`. Permissionless offers reject an approval. `input_amount` is the
+  gross amount debited from the user. The configured basis-point fee, subject to
+  the configured minimum, goes to the Fee vault's input ATA (`fee_token_in`).
+  The fee must leave a positive net amount, which goes to the request PDA
+  `["fulfillment_request", offer_config, user, request_id_le]`'s input ATA. A
+  precreated escrow ATA is accepted. The user pays rent for the request, escrow,
+  and any missing fee and output ATAs. `FulfillmentRequestedEvent` reports gross
+  `input_amount`, `fee_amount` and `net_input_amount`. Request IDs are reusable
+  after closure.
+- `fulfill_fulfillment_request(input_amount)`, by `State.worker`. The amount is
+  net escrow input and cannot exceed `request.input_amount - request.fulfilled_input_amount`.
+  Each fill uses the shared execution pipeline for current pricing, pressure
+  accounting, BUFFER accrual, custody and market stats. Fee changes after
+  creation do not change the fee already paid. Permissionless fills settle
+  directly from escrow. The worker pays to create any missing output, fee or
+  proceeds ATA. `OfferExecutedEvent` identifies the request user and reports
+  the fill amount in both its gross and net input fields. Its `fee_amount` and
+  the fee in `FulfillmentRequestFilledEvent` are zero. A full fill closes the
+  request and escrow and refunds their rent to the user. It sends unsolicited
+  escrow surplus to the fee vault and reports it as `surplus_amount`. The kill
+  switch blocks fills.
 - `cancel_fulfillment_request()`, by the request user or the worker. Returns the
-  whole escrow balance to the user (recreating their ATA at the signer's expense
-  if needed) and closes the request and escrow, refunding rent to the user. Works
-  while the kill switch is active.
+  unfilled net input and any unsolicited escrow surplus to the user, recreating
+  the user's input ATA at the signer's expense if needed. The fee stays in the
+  Fee vault. Closes the request and escrow and refunds their rent to the user.
+  Cancellation works while the kill switch is active.
+
+Close all pre-upgrade modular fulfillment requests before deploying this fee
+change. The request layout stays the same, and the amounts now represent net input.
 
 ## Next layers
 

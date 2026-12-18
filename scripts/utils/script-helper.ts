@@ -1225,7 +1225,6 @@ export class ScriptHelper {
                   // Market stats come from the canonical Pricer after the switch.
                   managedMarketStats:
                       selectedStats.equals(PublicKey.default) || selectedStats.equals(this.pdas.marketStatsPda) ? null : selectedStats,
-                  supplyExclusions: pda(Buffer.from("supply_exclusions"), onycMint.toBuffer()),
               }
             : {
                   managedToken: null,
@@ -1236,7 +1235,6 @@ export class ScriptHelper {
                   perMintManagementToken: null,
                   perMintPerformanceToken: null,
                   managedMarketStats: null,
-                  supplyExclusions: null,
               };
 
         return await this.program.methods
@@ -1252,6 +1250,8 @@ export class ScriptHelper {
                 },
                 marketStats: this.pdas.marketStatsPda,
                 circulatingSupplyExcludedBalance: this.pdas.circulatingSupplyExcludedBalancePda,
+                supplyExclusions: pda(Buffer.from("supply_exclusions"), onycMint.toBuffer()),
+                legacyExcludedAccounts: state.onycPerMintBufferActive ? null : this.pdas.circulatingSupplyExcludedAccountsPda,
                 ...perMint,
             })
             .instruction();

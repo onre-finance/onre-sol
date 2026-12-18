@@ -28,10 +28,11 @@ pub struct FulfillmentRequestFilledEvent {
     pub fulfillment_request: Pubkey,
     pub offer_config: Pubkey,
     pub user: Pubkey,
-    /// Gross input filled by this fill.
+    /// Escrowed input filled by this fill.
     pub input_amount: u64,
-    /// Gross input filled so far, this fill included.
+    /// Escrowed input filled so far, this fill included.
     pub fulfilled_input_amount: u64,
+    /// Always zero because the fee was paid at creation.
     pub fee_amount: u64,
     pub amount_out: u64,
     /// Offer Pricer's USD price applied to this fill, scale 9.
@@ -45,8 +46,8 @@ pub struct FulfillmentRequestFilledEvent {
 }
 
 /// `TakeOffer`'s execution accounts, with the request escrow as input and the
-/// request user's ATA as output; the worker signs and pays for any missing fee or
-/// proceeds vault ATA.
+/// request user's ATA as output; the worker signs and pays for any missing output
+/// or vault ATA.
 /// Permissionless offers settle directly from the escrow, which is already a
 /// program account, so no intermediary is involved.
 #[derive(Accounts)]
@@ -96,11 +97,10 @@ pub struct FulfillFulfillmentRequest<'info> {
     )]
     pub token_out_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    /// The user's output ATA, created at request creation. Never created here, so the
-    /// worker cannot be made to fund it; if the user closed it, the fill fails and the
-    /// request can be cancelled.
+    /// The user's output ATA. The worker recreates it if missing.
     #[account(
-        mut,
+        init_if_needed,
+        payer = worker,
         associated_token::mint = token_out_mint,
         associated_token::authority = user,
         associated_token::token_program = token_out_program
@@ -191,10 +191,9 @@ impl<'info> ExecutionAccounts<'info> for FulfillFulfillmentRequest<'info> {
     }
 }
 
-/// Worker-only. Executes `input_amount` of the request's unfilled gross input
-/// against its Worker offer exactly as `take_offer` would for that input: the
-/// offer's quoter (NAV or Prop AMM) at the current price, its fee, and its
-/// direction and custody roles, with the request user receiving the output. A full
+/// Worker-only. Executes `input_amount` of the request's unfilled escrow with the
+/// current price and configured quoter (NAV or Prop AMM), direction and custody.
+/// The fee was paid at creation. A full
 /// fill closes the request and its escrow, refunding rent to the user; any
 /// unsolicited escrow surplus goes to the fee vault. Blocked by the kill switch.
 pub fn fulfill_fulfillment_request(

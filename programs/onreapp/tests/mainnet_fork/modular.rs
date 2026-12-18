@@ -82,6 +82,9 @@ pub fn fee_instance(decimals: u8, basis_points: u16) -> u64 {
     decimals as u64 * 100_000 + basis_points as u64
 }
 
+// The Prop AMM sell has a different fee floor from NAV redemptions at the same rate.
+const PROP_AMM_SELL_FEE_INSTANCE: u64 = u64::MAX;
+
 pub fn fee_config(instance: u64) -> Pubkey {
     pda(&[b"fee_config", &instance.to_le_bytes()])
 }
@@ -570,7 +573,22 @@ pub fn create_fee_config(
     basis_points: u16,
     minimum_fee_amount: u64,
 ) -> Instruction {
-    let instance = fee_instance(decimals, basis_points);
+    create_fee_config_at(
+        boss,
+        fee_instance(decimals, basis_points),
+        decimals,
+        basis_points,
+        minimum_fee_amount,
+    )
+}
+
+fn create_fee_config_at(
+    boss: &Pubkey,
+    instance: u64,
+    decimals: u8,
+    basis_points: u16,
+    minimum_fee_amount: u64,
+) -> Instruction {
     ix(
         accounts::CreateFeeConfig {
             fee_vault: fee_vault(),
@@ -937,7 +955,7 @@ pub fn enabled_multisig(fork: &Fork) -> Option<Pubkey> {
         .flatten()
 }
 
-/// `mint_to` with the nine trailing per-mint accounts filled in, as `buildMintToIx`
+/// `mint_to` with per-mint BUFFER and stats accounts filled in, as `buildMintToIx`
 /// sends it from the upgrade on.
 pub fn mint_to_full(
     fork: &Fork,
@@ -957,7 +975,8 @@ pub fn mint_to_full(
         (management, true),
         (performance, true),
         (selected_stats(fork), true),
-        (exclusions(&ONYC), false),
+        (exclusions(&ONYC), true),
+        (PROGRAM_ID, false), // Legacy owner list is unused after the switch.
     ];
     let from = instruction.accounts.len() - trailing.len();
     for (meta, (address, writable)) in instruction.accounts[from..].iter_mut().zip(trailing) {
@@ -1103,9 +1122,11 @@ pub fn create_request(
     let config: OfferConfig = fork.read(offer);
     let (token_in, token_out) = (config.token_in_mint, config.token_out_mint);
     let request = request(offer, user, id);
+    let account_config = config_accounts(fork, offer);
+    let fee_token_in = ata(&account_config.fee_vault, &token_in);
     ix(
         accounts::CreateFulfillmentRequest {
-            config: config_accounts(fork, offer),
+            config: account_config,
             token_in_mint: token_in,
             user_token_in: ata(user, &token_in),
             fulfillment_request: request,
@@ -1119,6 +1140,7 @@ pub fn create_request(
             token_out_program: token_program(&token_out),
             associated_token_program: ATA_PROGRAM_ID,
             system_program: SYSTEM_PROGRAM_ID,
+            fee_token_in,
         },
         instruction::CreateFulfillmentRequest {
             request_id: id,
@@ -1126,6 +1148,11 @@ pub fn create_request(
             approval_message: approval,
         },
     )
+}
+
+pub fn remaining_request_input(fork: &Fork, offer: &Pubkey, user: &Pubkey, id: u64) -> u64 {
+    fork.read::<FulfillmentRequest>(&request(offer, user, id))
+        .remaining_input_amount()
 }
 
 pub fn fill_request(
@@ -1295,8 +1322,7 @@ pub fn create_multisig(fork: &mut Fork, members: &[Pubkey]) -> Pubkey {
 
 /// The mirror of the legacy Prop AMM settings for USDG.
 pub fn legacy_prop_amm_config(fork: &Fork) -> PropAmmConfig {
-    let legacy: PropAmmPairState =
-        fork.read(&find_prop_amm_pair_state_pda(&find_offer_pda(&USDG, &ONYC).0).0);
+    let legacy = legacy_prop_amm_pair(fork);
     PropAmmConfig {
         epoch_duration_seconds: legacy.epoch_duration_seconds as u64,
         curve_exponent_scaled: legacy.curve_exponent_scaled,
@@ -1305,6 +1331,10 @@ pub fn legacy_prop_amm_config(fork: &Fork) -> PropAmmConfig {
         wall_sensitivity_scaled: legacy.wall_sensitivity_scaled,
         curve_peg_haircut_bps: legacy.curve_peg_haircut_bps,
     }
+}
+
+fn legacy_prop_amm_pair(fork: &Fork) -> PropAmmPairState {
+    fork.read(&find_prop_amm_pair_state_pda(&find_offer_pda(&USDG, &ONYC).0).0)
 }
 
 fn legacy_redemption_offer(fork: &Fork, asset: &Pubkey) -> Option<RedemptionOffer> {
@@ -1365,7 +1395,6 @@ pub fn mirror_offers(fork: &Fork) -> Vec<OfferParts> {
             ));
         }
     }
-    let redemption = legacy_redemption_offer(fork, &USDG).unwrap();
     let amm =
         |token_in, token_out, instance, fee_config, source, destination, haircut| OfferParts {
             token_in,
@@ -1394,7 +1423,7 @@ pub fn mirror_offers(fork: &Fork) -> Vec<OfferParts> {
         ONYC,
         USDG,
         11,
-        fee_config(fee_instance(9, redemption.fee_basis_points_prop_amm_sell)),
+        fee_config(PROP_AMM_SELL_FEE_INSTANCE),
         liquidity,
         None,
         Some(haircut_vault()),
@@ -1436,7 +1465,6 @@ pub fn step_components(fork: &Fork) -> Vec<Instruction> {
         fees.push((6, legacy.fee_basis_points_permissionless));
         if let Some(redemption) = legacy_redemption_offer(fork, &asset) {
             fees.push((9, redemption.fee_basis_points));
-            fees.push((9, redemption.fee_basis_points_prop_amm_sell));
         }
     }
     fees.push((6, 0));
@@ -1445,6 +1473,14 @@ pub fn step_components(fork: &Fork) -> Vec<Instruction> {
     for (decimals, basis_points) in fees {
         instructions.push(create_fee_config(&boss, decimals, basis_points, 0));
     }
+    let redemption = legacy_redemption_offer(fork, &USDG).unwrap();
+    instructions.push(create_fee_config_at(
+        &boss,
+        PROP_AMM_SELL_FEE_INSTANCE,
+        9,
+        redemption.fee_basis_points_prop_amm_sell,
+        legacy_prop_amm_pair(fork).minimum_sell_haircut_onyc,
+    ));
     instructions.push(create_prop_amm_state(&boss, legacy_prop_amm_config(fork)));
     instructions.extend(offers.iter().map(|parts| create_offer(&boss, parts)));
     instructions

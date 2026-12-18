@@ -18,20 +18,25 @@ pub struct OfferQuote {
     pub liquidity_refill_amount: u64,
 }
 
-pub fn quote_offer(
-    pricer: &Pricer,
-    fee: &FeeConfig,
-    gross_input: u64,
-    direction: OfferDirection,
-    input_decimals: u8,
-    output_decimals: u8,
-    now: u64,
-) -> Result<OfferQuote> {
+pub(crate) fn configured_input_fee(fee: &FeeConfig, gross_input: u64) -> Result<u64> {
     require!(gross_input > 0, OnreError::InvalidAmount);
     require!(fee.basis_points <= MAX_BASIS_POINTS, OnreError::InvalidFee);
     let fee_amount = calculate_fees(gross_input, fee.basis_points)?
         .token_in_fee_amount
         .max(fee.minimum_fee_amount);
+    require!(fee_amount < gross_input, OnreError::InvalidAmount);
+    Ok(fee_amount)
+}
+
+pub(super) fn quote_offer(
+    pricer: &Pricer,
+    gross_input: u64,
+    fee_amount: u64,
+    direction: OfferDirection,
+    input_decimals: u8,
+    output_decimals: u8,
+    now: u64,
+) -> Result<OfferQuote> {
     require!(fee_amount < gross_input, OnreError::InvalidAmount);
     let net_input_amount = gross_input - fee_amount;
     let (_, price) = get_active_vector_and_current_price(pricer.vectors.iter().copied(), now)?;

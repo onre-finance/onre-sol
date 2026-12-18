@@ -3,12 +3,12 @@ use crate::{
     constants::seeds::STATE,
     instructions::execution::{
         __client_accounts_take_offer_config_accounts,
-        __cpi_client_accounts_take_offer_config_accounts, authorize, TakeOfferConfigAccounts,
-        TakeOfferConfigAccountsBumps,
+        __cpi_client_accounts_take_offer_config_accounts, authorize, configured_input_fee,
+        TakeOfferConfigAccounts, TakeOfferConfigAccountsBumps,
     },
     model::{seeds::FULFILLMENT_REQUEST, FulfillmentRequest, OfferExecution},
     state::State,
-    utils::{has_transfer_fee, transfer_tokens, ApprovalMessage},
+    utils::{has_active_or_scheduled_transfer_fee, transfer_tokens, ApprovalMessage},
     OnreError,
 };
 use anchor_lang::prelude::*;
@@ -24,8 +24,13 @@ pub struct FulfillmentRequestedEvent {
     pub offer_config: Pubkey,
     pub user: Pubkey,
     pub request_id: u64,
+    /// Gross input debited from the user.
     pub input_amount: u64,
     pub timestamp: i64,
+    /// Input transferred to the fee vault at creation.
+    pub fee_amount: u64,
+    /// Input available to fill or return on cancellation.
+    pub net_input_amount: u64,
 }
 
 #[derive(Accounts)]
@@ -37,6 +42,8 @@ pub struct CreateFulfillmentRequest<'info> {
     #[account(
         address = config.offer_config.token_in_mint @ OnreError::InvalidTokenInMint,
         mint::token_program = token_in_program,
+        constraint = token_in_mint.decimals == config.fee_config.token_decimals
+            @ OnreError::FeeConfigDecimalsMismatch,
         constraint = config.offer_config.execution == OfferExecution::Worker @ OnreError::UnsupportedOfferExecution
     )]
     pub token_in_mint: Box<InterfaceAccount<'info, Mint>>,
@@ -81,9 +88,8 @@ pub struct CreateFulfillmentRequest<'info> {
     )]
     pub token_out_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    /// The user's output ATA, created here at the user's expense so fills never pay
-    /// its rent: the worker would otherwise fund a new account on every partial fill
-    /// after the user closes it.
+    /// The user's output ATA, created here at the user's expense if missing.
+    /// Fills recreate it at the worker's expense if it has since closed.
     #[account(
         init_if_needed,
         payer = user,
@@ -113,10 +119,21 @@ pub struct CreateFulfillmentRequest<'info> {
     pub token_out_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+
+    /// The configured Fee vault's input ATA receives the upfront fee.
+    #[account(
+        init_if_needed,
+        payer = user,
+        associated_token::mint = token_in_mint,
+        associated_token::authority = config.fee_vault,
+        associated_token::token_program = token_in_program
+    )]
+    pub fee_token_in: Box<InterfaceAccount<'info, TokenAccount>>,
 }
 
-/// Escrows `input_amount` of the offer's input for the worker to fill; locks no
-/// price or fee. Permissioned offers require an approver-signed approval for the
+/// Debits gross `input_amount`, pays the configured fee including its minimum,
+/// and escrows the net input for the worker to fill at the then-current price.
+/// Permissioned offers require an approver-signed approval for the
 /// user, permissionless offers reject one. Blocked by the kill switch.
 pub fn create_fulfillment_request(
     ctx: Context<CreateFulfillmentRequest>,
@@ -128,7 +145,8 @@ pub fn create_fulfillment_request(
     let offer_config = a.config.offer_config.key();
     require!(input_amount > 0, OnreError::InvalidAmount);
     require!(
-        !has_transfer_fee(&a.token_in_mint)?,
+        !has_active_or_scheduled_transfer_fee(&a.token_in_mint)?
+            && !has_active_or_scheduled_transfer_fee(&a.token_out_mint)?,
         OnreError::TransferFeeNotSupported
     );
     authorize(
@@ -142,6 +160,19 @@ pub fn create_fulfillment_request(
         // whitelist entry; a whitelisted offer would be rejected here regardless.
         false,
     )?;
+    let fee_amount = configured_input_fee(&a.config.fee_config, input_amount)?;
+    let net_input_amount = input_amount - fee_amount;
+    if fee_amount > 0 {
+        transfer_tokens(
+            &a.token_in_mint,
+            &a.token_in_program,
+            &a.user_token_in,
+            &a.fee_token_in,
+            &a.user.to_account_info(),
+            None,
+            fee_amount,
+        )?;
+    }
     transfer_tokens(
         &a.token_in_mint,
         &a.token_in_program,
@@ -149,13 +180,13 @@ pub fn create_fulfillment_request(
         &a.escrow_token_in,
         &a.user.to_account_info(),
         None,
-        input_amount,
+        net_input_amount,
     )?;
     a.fulfillment_request.set_inner(FulfillmentRequest {
         offer_config,
         user: a.user.key(),
         request_id,
-        input_amount,
+        input_amount: net_input_amount,
         fulfilled_input_amount: 0,
         bump: ctx.bumps.fulfillment_request,
         reserved: [0; 32],
@@ -167,6 +198,8 @@ pub fn create_fulfillment_request(
         request_id,
         input_amount,
         timestamp: Clock::get()?.unix_timestamp,
+        fee_amount,
+        net_input_amount,
     });
     Ok(())
 }

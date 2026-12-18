@@ -556,47 +556,33 @@ pub fn program_controls_mint<'info>(
     matches!(mint.mint_authority, COption::Some(pk) if pk == mint_authority_pda.key())
 }
 
-/// Checks if a mint has Token-2022 transfer fee extension enabled with a non-zero fee
-///
-/// # Arguments
-/// * `mint` - The token mint to check
-///
-/// # Returns
-/// * `Ok(true)` - If the mint has transfer fees enabled AND the fee is non-zero
-/// * `Ok(false)` - If the mint does not have transfer fees, or has zero fees
-/// * `Err(_)` - If there's an error reading the mint data
+/// Checks whether the Token-2022 transfer fee in the current epoch is nonzero.
 pub fn has_transfer_fee(mint: &InterfaceAccount<Mint>) -> Result<bool> {
+    check_transfer_fee(mint, false)
+}
+
+/// Checks for a nonzero transfer fee now or in a scheduled future epoch.
+pub(crate) fn has_active_or_scheduled_transfer_fee(mint: &InterfaceAccount<Mint>) -> Result<bool> {
+    check_transfer_fee(mint, true)
+}
+
+fn check_transfer_fee(mint: &InterfaceAccount<Mint>, include_scheduled: bool) -> Result<bool> {
     let mint_info = mint.to_account_info();
     let mint_data = mint_info.try_borrow_data()?;
+    let Ok(mint_state) = StateWithExtensions::<spl_token_2022::state::Mint>::unpack(&mint_data)
+    else {
+        return Ok(false);
+    };
+    let Ok(config) = mint_state.get_extension::<TransferFeeConfig>() else {
+        return Ok(false);
+    };
 
-    // Try to parse as Token-2022 mint with extensions
-    let mint_with_extension =
-        StateWithExtensions::<spl_token_2022::state::Mint>::unpack(&mint_data);
-
-    match mint_with_extension {
-        Ok(mint_state) => {
-            // Check if TransferFeeConfig extension exists
-            match mint_state.get_extension::<TransferFeeConfig>() {
-                Ok(transfer_fee_config) => {
-                    // Get the current epoch's transfer fee
-                    // TransferFeeConfig has two fee configs: older and newer
-                    // We need to check both transfer_fee_basis_points fields
-                    let clock = Clock::get()?;
-                    let fee_config = transfer_fee_config.get_epoch_fee(clock.epoch);
-                    Ok(u16::from(fee_config.transfer_fee_basis_points) > 0
-                        || u64::from(fee_config.maximum_fee) > 0)
-                }
-                Err(_) => {
-                    // No TransferFeeConfig extension
-                    Ok(false)
-                }
-            }
-        }
-        Err(_) => {
-            // Not a Token-2022 mint with extensions, or failed to parse
-            Ok(false)
-        }
-    }
+    let epoch = Clock::get()?.epoch;
+    let nonzero = |fee: &spl_token_2022::extension::transfer_fee::TransferFee| {
+        u16::from(fee.transfer_fee_basis_points) > 0 || u64::from(fee.maximum_fee) > 0
+    };
+    Ok(nonzero(config.get_epoch_fee(epoch))
+        || (include_scheduled && nonzero(&config.newer_transfer_fee)))
 }
 
 /// Safely reads token amount from an optionally initialized token account.

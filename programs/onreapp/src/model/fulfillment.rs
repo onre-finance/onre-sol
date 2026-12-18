@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
 
-/// Escrowed input of a Worker-execution offer, filled by the worker at the price
-/// and fee current at each fill. PDA `["fulfillment_request", offer_config, user,
+/// Escrowed input of a Worker-execution offer, filled by the worker at the current
+/// price. PDA `["fulfillment_request", offer_config, user,
 /// request_id_le]`; the escrow is the request's canonical ATA of the input mint.
 /// Closed, with its escrow, once fully filled or cancelled; rent returns to `user`.
 #[account]
@@ -11,9 +11,9 @@ pub struct FulfillmentRequest {
     pub user: Pubkey,
     /// User-chosen identifier, unique per offer and user among open requests.
     pub request_id: u64,
-    /// Gross input escrowed at creation, in input mint base units.
+    /// Input escrowed at creation, net of the upfront fee, in mint base units.
     pub input_amount: u64,
-    /// Gross input already filled; the remainder stays escrowed.
+    /// Escrowed input already filled; the remainder stays escrowed.
     pub fulfilled_input_amount: u64,
     pub bump: u8,
     /// Zeroed space for fields added by later versions, so existing accounts need

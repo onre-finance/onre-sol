@@ -5,7 +5,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 **Zero-downtime rules**
 
 - The legacy offers stay live until every partner has moved. Partners move one at a time, whenever they are ready.
-- While both systems run, old and new give the same price, fees and caps, so a partner can switch at any moment and nobody can arbitrage between them.
+- While both systems run, keep the base NAV, fees and caps aligned. Legacy and modular Prop AMM quotes can differ because each uses its own liquidity and pressure accounting and applies different output adjustments.
 - Clients ship once, with every account they will ever need: both BUFFER account sets and the prepared mint multisig. The program ignores what it does not use yet, so neither the BUFFER switch nor the multisig flip needs a client release.
 - Every step that changes who can mint or which BUFFER accrues is **one** Squads transaction. If any instruction fails, nothing changes.
 - Do not turn on the kill switch during the transition; it stops both systems.
@@ -14,7 +14,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 
 The boss is a Squads v4 vault, so every boss step is a proposal. A proposal stores each account of its transaction as 32 bytes, and the transaction that creates it must fit 1,232 bytes.
 
-- Every single boss instruction fits as it is. The largest is `mint_to` with the per-mint accounts (24 accounts, 1,156 bytes).
+- After the BUFFER switch, `mint_to` uses 25 account slots and 24 distinct accounts in the Squads message. The fork test measured 1,157 bytes to create the vault transaction, 1,229 bytes when bundled with proposal creation and first approval, and 1,121 bytes to execute.
 - Two things do not fit a plain proposal and need an **address lookup table**:
     - the step 18 switch transaction (about 30 accounts, 1,468 bytes; 634 with a table);
     - `set_managed_token_supply_exclusions` with more than 18 accounts (a full list of 20 is 1,279 bytes; 507 with a table).
@@ -30,8 +30,9 @@ These numbers come from `programs/onreapp/tests/squads_proposals.rs`, which send
 
 ## A. Upgrade (nobody notices)
 
-1. Update every `mint_to` caller (Squads templates, scripts, backend) to pass the nine new trailing accounts, using the program ID as `None`. The current program should ignore extra accounts, so you can do this before the upgrade. Saved transactions with the old account list fail after it.
-2. Deploy the program upgrade. ONyc stays on the legacy BUFFER (`State::onyc_per_mint_buffer_active = false`), so legacy offers, the legacy BUFFER and `mint_to` behave exactly as before.
+1. Update every `mint_to` caller (Squads templates, scripts, backend) to pass the ten new trailing accounts. Pass the canonical `supply_exclusions` PDA as writable and the canonical trailing `legacy_excluded_accounts` PDA as read-only, even if those PDAs are uninitialized. Mark the existing `circulating_supply_excluded_balance` writable. Use the program ID as `None` for other optional accounts that the current mode does not require. The deployed program ignores trailing accounts, so you can ship this account list before the upgrade. Saved transactions with the old account list fail after it.
+2. Deploy the program upgrade. ONyc stays on the legacy BUFFER (`State::onyc_per_mint_buffer_active = false`). Legacy offers and BUFFER remain active, and `mint_to` uses the account list from step 1.
+    - Verify that no modular `FulfillmentRequest` is open before deploying. The upgraded program records input and fulfilled amounts net of the fee charged at request creation.
     - Build: `anchor build` produces an SBPF v3 binary (ELF flags `0x3`). Mainnet accepts v3, and SIMD-0500 will reject v0, v1 and v2 builds on upgrade. Deploy with Solana CLI 4.3.0 or newer.
     - Extend first. The upgrade fails (`account data too small for instruction`) until the program is extended by the build size minus the deployed data length (`solana program show`): `solana program extend <program> <bytes>`. The number changes with every build, so compute it from the binary you deploy. For a 2,227,704-byte build against the 1,914,560 bytes deployed today, it is 313,144 bytes.
     - SOL: the payer needs the buffer rent (about 11.3 SOL for that build, returned by the upgrade) plus the extend rent (about 1.6 SOL, permanent).
@@ -42,7 +43,7 @@ These numbers come from `programs/onreapp/tests/squads_proposals.rs`, which send
 3. `register_managed_token` for ONyc. The vault needs SOL from here on (see Squads proposals). Keep minting **direct** (the program PDA stays mint authority), because the legacy instructions can only mint directly.
 4. `set_managed_token_mint_limits` to the **same** values as `State` `max_supply` / `max_mint_amount`. Registration starts with no caps (0 / 0), and setting the values already stored fails with `NoChange`, so skip this step while `State` has no caps either. That is the case on mainnet today.
 5. `create_pricer` (USD, instance 0), then `sync_onyc_pricer_from_main_offer`. It copies the main offer's vectors unchanged, so the Pricer gives the same price and NAV adjustment. Before step 19 `add_pricer_vector` is rejected for this Pricer. The rejection applies only to ONyc's USD instance 0 Pricer; other ONyc Pricers and other tokens take `add_pricer_vector` as usual.
-6. `set_managed_token_supply_exclusions` with the same accounts as the legacy exclusion list. It writes the legacy cache too. From now on, change exclusions only through this instruction. The instruction replaces the whole list, so a list of more than 18 accounts needs a lookup table (see Squads proposals).
+6. `set_managed_token_supply_exclusions` with the ATAs of the owners on the legacy exclusion list. It writes the legacy cache too. Keep both lists aligned until step 19 because `mint_to` uses each list to update its own cache. The instruction replaces the whole list, so a list of more than 18 accounts needs a lookup table (see Squads proposals).
 7. Select ONyc's market stats: `set_managed_token_market_stats` with the legacy `["market_stats"]` singleton, or `initialize_managed_token_market_stats` for a per-mint account.
 8. `initialize_managed_token_buffer` for ONyc. It stays inactive until step 19. The switch creates the ONyc ATAs of its three vaults if they are missing.
 9. Create the SPL mint multisig now, even if CCIP comes much later (system `create_account` + `InitializeMultisig` under ONyc's token program):
@@ -53,11 +54,12 @@ These numbers come from `programs/onreapp/tests/squads_proposals.rs`, which send
 
 ## C. Run both side by side (partners move at their own pace)
 
-10. Create the modular offers as mirrors of the legacy ones:
-   - `create_quoter` (Prop AMM parameters equal to the legacy `configure_prop_amm`)
+10. Create the modular offers for the active pairs:
+   - `create_quoter` for Prop AMM and match the live legacy settings where they have a modular equivalent
    - `create_vault_config` for the fee, proceeds and liquidity vaults
-   - `create_fee_config`, with the fees equal to the legacy offer fees (permissioned and permissionless) and a minimum fee of 0
-   - `create_offer_config` for USDC → ONyc and USDG → ONyc buys and for worker sell (redemption) offers
+   - `create_fee_config`, with the fees equal to the corresponding legacy fees (permissioned and permissionless). For each Prop AMM sell, read `minimum_sell_haircut_onyc` from the live legacy `PropAmmPairState` for that pair at migration and copy it into `minimum_fee_amount` in ONyc base units. The legacy field sets the minimum input-token fee before the legacy liquidity adjustment. The modular field sets the minimum input-token fee before modular curve and cadence adjustments. Use a minimum fee of 0 for the other offers.
+   - `create_offer_config` for USDC → ONyc and USDG → ONyc buys, Prop AMM sells, and worker sell (redemption) offers. Creating any worker offer ends the simple program rollback window (see Rollback).
+   - USDT → ONyc must never be used. Keep its legacy offer inactive, add no legacy vectors for it, and create no modular offer for it.
 11. Fund the modular sell liquidity (`deposit_vault_config`). Keep the legacy redemption vault funded too until step 19.
 12. Ship the client and SDK for the modular `take_offer`:
     - same approvers and `ApprovalMessage` for permissioned offers;
@@ -65,12 +67,13 @@ These numbers come from `programs/onreapp/tests/squads_proposals.rs`, which send
     - for ONyc, always pass **both** the legacy and the per-mint BUFFER accounts plus `legacy_market_stats`, so the step 19 switch needs no client change;
     - always pass the step 9 multisig as `mint_multisig`, so step F needs no client change.
 13. Test a small buy, sell and worker redemption (`create_fulfillment_request` → `fulfill_fulfillment_request`) on mainnet.
-14. Move your own frontend first, then each partner whenever they are ready. Old and new quote the same price, so nobody sees a gap.
+14. Move your own frontend first, then each partner whenever they are ready. Compare live Prop AMM quotes on both paths before moving traffic.
 15. Until step 19, change both systems in the **same** transaction:
-    - prices: `add_offer_vector` on every legacy ONyc offer + `sync_onyc_pricer_from_main_offer`, with the main offer changed before the copy; Never run the copy after deleting the main offer's vectors: it empties the Pricer too.
+    - prices: `add_offer_vector` on every active legacy ONyc offer + `sync_onyc_pricer_from_main_offer`, with the main offer changed before the copy. Skip USDT → ONyc. Never run the copy after deleting the main offer's vectors: it empties the Pricer too.
     - fees: `update_offer_fee` / `update_offer_permissionless_fee` + `update_fee_config`;
+    - Prop AMM sell fees: `update_redemption_offer_prop_amm_sell_fee` for the percentage and `configure_prop_amm` for the minimum, paired with `update_fee_config` for the corresponding change;
     - caps: `configure_max_supply` / `configure_max_mint_amount` + `set_managed_token_mint_limits`;
-    - exclusions: `set_managed_token_supply_exclusions` only.
+    - exclusions: `set_circulating_supply_excluded_accounts` with the owners and `set_managed_token_supply_exclusions` with their corresponding ONyc ATAs.
 16. Wait until legacy volume is zero and every partner has confirmed. Watch `OfferTakenEvent`, `OfferTakenPermissionlessEvent`, the Prop AMM swap events and new legacy redemption requests. Announce the cutoff date.
 17. Stop creating legacy redemption requests. Fulfill or cancel every pending one. Fulfillment needs the legacy vectors, but cancelling does not.
 
@@ -97,7 +100,7 @@ These numbers come from `programs/onreapp/tests/squads_proposals.rs`, which send
 23. Move balances out of the legacy vaults:
     - legacy BUFFER reserve (`withdraw_reserve_vault`) and fee vaults (`withdraw_configurable_vault`) → the per-mint BUFFER vaults;
     - legacy offer and redemption vaults (`offer_vault_withdraw`, `redemption_vault_withdraw`) → the modular vaults.
-24. Rebuild any saved `mint_to` Squads transactions. They now need the per-mint accounts, which `buildMintToIx` fills in.
+24. Rebuild any saved `mint_to` Squads transactions. They now need the per-mint accounts, which `buildMintToIx` fills in. Keep `supply_exclusions` writable. The trailing `legacy_excluded_accounts` can be `None` after the switch.
 25. Verify:
     - a legacy `take_offer_v2` fails;
     - a modular `take_offer` and `mint_to` succeed;
@@ -125,6 +128,6 @@ Not before step 19: legacy instructions only mint directly, so with a multisig t
 
 ## Rollback
 
-- **Before step 19:** upgrading back to the previous program is safe. Legacy offers, the legacy BUFFER and `mint_to` (old account list) work as before, and the modular accounts created so far are simply unused. Upgrading forward again keeps them.
+- **Before step 19:** upgrading back to the previous program is safe only while no modular worker offers have been created or used. Legacy offers, the legacy BUFFER and `mint_to` work as before, and upgrading forward again preserves the modular accounts. The previous program cannot handle modular worker offers or fulfill or cancel their requests.
 - **After step 19:** do not roll back. The previous program fails on buys, `mint_to` and `settle_buffer` until the legacy vectors are re-added and the offers re-enabled, and it goes back to the legacy BUFFER settings and timestamp.
 - **Rollback binary:** keep the previous program built as SBPF v3. Once SIMD-0500 is active, the v0 binary deployed today cannot be deployed again.
