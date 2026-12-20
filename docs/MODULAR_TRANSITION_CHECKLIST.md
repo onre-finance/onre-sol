@@ -5,7 +5,7 @@ Do the steps in order. Details are in [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER
 **Zero-downtime rules**
 
 - The legacy offers stay live until every partner has moved. Partners move one at a time, whenever they are ready.
-- While both systems run, keep the base NAV, fees and caps aligned. Legacy and modular Prop AMM quotes can differ because each uses its own liquidity and pressure accounting and applies different output adjustments.
+- While both systems run, keep the base NAV, fees and caps aligned. During the transition, legacy and modular Prop AMMs maintain independent states with separate liquidity and pressure accounting. They apply different output adjustments, and their quotes may diverge, potentially creating arbitrage opportunities. Monitor both markets and minimize the period of parallel operation.
 - Clients ship once, with every account they will ever need: both BUFFER account sets and the prepared mint multisig. The program ignores what it does not use yet, so neither the BUFFER switch nor the multisig flip needs a client release.
 - Every step that changes who can mint or which BUFFER accrues is **one** Squads transaction. If any instruction fails, nothing changes.
 - Do not turn on the kill switch during the transition; it stops both systems.
