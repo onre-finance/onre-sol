@@ -89,8 +89,9 @@ pub struct CancelFulfillmentRequest<'info> {
     pub system_program: Program<'info, System>,
 }
 
-/// Returns the whole escrow balance (the unfilled remainder) to the user and
-/// closes the request and its escrow, refunding their rent to the user. Allowed
+/// Returns the whole escrow balance (including any unsolicited input) to the user
+/// and closes the request and its escrow, refunding their rent. The upfront fee
+/// stays in the fee vault. Allowed
 /// while the kill switch is active, so users can always recover escrowed input.
 pub fn cancel_fulfillment_request(ctx: Context<CancelFulfillmentRequest>) -> Result<()> {
     let a = ctx.accounts;

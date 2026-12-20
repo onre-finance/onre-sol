@@ -1,7 +1,11 @@
 use super::*;
 use crate::common::send_tx;
-use onreapp::{instructions::BufferState, state::MarketStats};
-use solana_sdk::instruction::AccountMeta;
+use anchor_spl::token::spl_token;
+use onreapp::{
+    instructions::BufferState,
+    state::{CirculatingSupplyExcludedBalance, MarketStats},
+};
+use solana_sdk::{clock::Clock, instruction::AccountMeta};
 
 fn send(
     svm: &mut LiteSVM,
@@ -315,16 +319,19 @@ fn onyc_switches_once_from_the_legacy_to_the_per_mint_buffer() {
     assert_eq!(f.svm.get_account(&legacy).unwrap().data, legacy_before);
 }
 
-/// `mint_to` for the fixture's ONyc, optionally with the per-mint BUFFER accounts
-/// in place of the trailing `None` placeholders.
-fn mint_to_ix(f: &Fixture, amount: u64, per_mint: Option<Pubkey>) -> Instruction {
+fn mint_to_ix(
+    f: &Fixture,
+    amount: u64,
+    per_mint: Option<Pubkey>,
+    excluded_accounts: &[Pubkey],
+) -> Instruction {
     let main = find_offer_pda(&f.asset, &f.mint).0;
     let mut instruction =
         build_mint_to_ix_for_offer(&f.boss.pubkey(), &f.mint, amount, &f.token_program, &main);
     if let Some(buffer_state) = per_mint {
         let [reserve, management, performance] = f.buffer_vaults();
         let len = instruction.accounts.len();
-        instruction.accounts.truncate(len - 9);
+        instruction.accounts.truncate(len - 10);
         let multisig = f.mint_multisig().unwrap_or(PROGRAM_ID);
         instruction.accounts.extend([
             AccountMeta::new_readonly(managed(f.mint), false),
@@ -335,10 +342,88 @@ fn mint_to_ix(f: &Fixture, amount: u64, per_mint: Option<Pubkey>) -> Instruction
             AccountMeta::new(derive_ata(&management, &f.mint, &f.token_program), false),
             AccountMeta::new(derive_ata(&performance, &f.mint, &f.token_program), false),
             AccountMeta::new(f.market_stats(), false),
-            AccountMeta::new_readonly(exclusions(f.mint), false),
+            AccountMeta::new(exclusions(f.mint), false),
+            AccountMeta::new_readonly(PROGRAM_ID, false), // Legacy owner list.
         ]);
     }
+    instruction.accounts.extend(
+        excluded_accounts
+            .iter()
+            .map(|ata| AccountMeta::new_readonly(*ata, false)),
+    );
     instruction
+}
+
+#[test]
+fn mint_to_refreshes_per_mint_exclusions_before_the_onyc_buffer_switch() {
+    let mut f = Fixture::new(true, false);
+    f.set_onyc_per_mint_buffer_active(false);
+    f.initialize_legacy_main_offer();
+    let boss = f.boss.pubkey();
+    let holder = f.user.pubkey();
+    let holder_balance = 123_000_000;
+    f.seed_tokens(f.mint, boss, 1_000_000_000);
+    f.seed_tokens(f.mint, holder, holder_balance);
+    let [boss_ata, holder_ata] =
+        [boss, holder].map(|owner| derive_ata(&owner, &f.mint, &f.token_program));
+
+    let instruction = build_set_circulating_supply_excluded_accounts_ix(&boss, &[boss]);
+    send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+    let instruction = set_exclusions_ix(&f.svm, boss, f.mint, &[holder_ata]);
+    send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+    let instruction = build_update_circulating_supply_excluded_balance_ix(
+        &boss,
+        &f.mint,
+        &[boss_ata],
+        &f.token_program,
+    );
+    check_error(
+        send(&mut f.svm, &[instruction], &[&f.boss]),
+        OnreError::LegacySupplyExclusionsRetired,
+    );
+
+    let moved = 23_000_000;
+    let transfer = spl_token::instruction::transfer(
+        &f.token_program,
+        &holder_ata,
+        &boss_ata,
+        &holder,
+        &[],
+        moved,
+    )
+    .unwrap();
+    send(&mut f.svm, &[transfer], &[&f.boss, &f.user]).unwrap();
+    let supply_before = get_mint_supply(&f.svm, &f.mint);
+    let amount = 100_000_000;
+    advance_clock_by(&mut f.svm, 86_400);
+
+    let instruction = mint_to_ix(&f, amount, None, &[boss_ata]);
+    check_error(
+        send(&mut f.svm, &[instruction], &[&f.boss]),
+        OnreError::InvalidExcludedTokenAccount,
+    );
+    assert_eq!(get_mint_supply(&f.svm, &f.mint), supply_before);
+    let stale: ManagedTokenSupplyExclusions = read(&f.svm, exclusions(f.mint));
+    assert_eq!(stale.excluded_amount, holder_balance);
+
+    let instruction = mint_to_ix(&f, amount, None, &[holder_ata]);
+    send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+    let cache: ManagedTokenSupplyExclusions = read(&f.svm, exclusions(f.mint));
+    let legacy: CirculatingSupplyExcludedBalance =
+        read(&f.svm, find_circulating_supply_excluded_balance_pda().0);
+    let clock: Clock = f.svm.get_sysvar();
+    assert_eq!(cache.excluded_amount, holder_balance - moved);
+    assert_eq!(cache.last_updated_at, clock.unix_timestamp);
+    assert_eq!(cache.last_updated_slot, clock.slot);
+    assert_eq!(legacy.amount, cache.excluded_amount);
+    assert_eq!(legacy.last_updated_at, cache.last_updated_at);
+    assert_eq!(legacy.last_updated_slot, cache.last_updated_slot);
+    let stats = read_market_stats(&f.svm);
+    assert_eq!(
+        stats.circulating_supply,
+        supply_before + amount - cache.excluded_amount
+    );
+    assert_eq!(stats.tvl, stats.circulating_supply);
 }
 
 #[test]
@@ -352,6 +437,7 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     for instruction in [
         build_initialize_buffer_ix(&boss, &main, &f.mint),
         build_set_buffer_gross_yield_ix(&boss, &main, &f.mint, 50_000),
+        build_set_buffer_fee_config_ix(&boss, &main, &f.mint, 100, 1_000, false),
     ] {
         send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     }
@@ -364,7 +450,7 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     let per_mint_before = f.svm.get_account(&per_mint).unwrap().data;
     let start = get_mint_supply(&f.svm, &f.mint);
     advance_clock_by(&mut f.svm, 3_153_600);
-    let instruction = mint_to_ix(&f, amount, None);
+    let instruction = mint_to_ix(&f, amount, None, &[]);
     send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     let minted = get_mint_supply(&f.svm, &f.mint);
     assert_eq!(minted, start + accrual(start, 50_000, 3_153_600) + amount);
@@ -381,12 +467,12 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     advance_clock_by(&mut f.svm, 3_153_600);
 
     // After the switch the per-mint accounts are required and must be canonical.
-    let instruction = mint_to_ix(&f, amount, None);
+    let instruction = mint_to_ix(&f, amount, None, &[]);
     check_error(
         send(&mut f.svm, &[instruction], &[&f.boss]),
         OnreError::PerMintBufferAccountsRequired,
     );
-    let instruction = mint_to_ix(&f, amount, Some(legacy));
+    let instruction = mint_to_ix(&f, amount, Some(legacy), &[]);
     check_error(
         send(&mut f.svm, &[instruction], &[&f.boss]),
         OnreError::InvalidBufferStateAccount,
@@ -397,7 +483,7 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     edit::<ManagedTokenConfig>(&mut f.svm, managed(f.mint), |c| {
         c.max_mint_amount = amount - 1
     });
-    let instruction = mint_to_ix(&f, amount, Some(per_mint));
+    let instruction = mint_to_ix(&f, amount, Some(per_mint), &[]);
     check_error(
         send(&mut f.svm, &[instruction], &[&f.boss]),
         OnreError::MaxMintAmountExceeded,
@@ -406,8 +492,18 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
 
     // The per-mint BUFFER accrues up to now, then its baseline moves to the post-mint
     // supply; the retired singleton stays as it was at the switch.
+    let [reserve, management, performance] = f.buffer_vaults();
+    let excluded =
+        [boss, reserve, performance].map(|owner| derive_ata(&owner, &f.mint, &f.token_program));
+    let instruction = set_exclusions_ix(&f.svm, boss, f.mint, &excluded);
+    send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     let before = get_mint_supply(&f.svm, &f.mint);
-    let instruction = mint_to_ix(&f, amount, Some(per_mint));
+    let before_excluded = excluded
+        .iter()
+        .map(|ata| get_token_balance(&f.svm, ata))
+        .sum::<u64>();
+    let before_management = f.balance(f.mint, management, f.token_program);
+    let instruction = mint_to_ix(&f, amount, Some(per_mint), &excluded);
     send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     let minted = get_mint_supply(&f.svm, &f.mint);
     assert_eq!(minted, before + accrual(before, 50_000, 3_153_600) + amount);
@@ -419,6 +515,17 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     let stats: MarketStats = read(&f.svm, find_market_stats_pda().0);
     assert_eq!(stats.nav, 2_000_000_000);
     assert_eq!(stats.last_updated_at, get_clock_time(&f.svm) as i64);
+    let management_delta = f.balance(f.mint, management, f.token_program) - before_management;
+    assert!(management_delta > 0);
+    let after_excluded = excluded
+        .iter()
+        .map(|ata| get_token_balance(&f.svm, ata))
+        .sum::<u64>();
+    assert_eq!(
+        after_excluded - before_excluded,
+        minted - before - management_delta
+    );
+    assert_eq!(stats.circulating_supply, minted - after_excluded);
 
     // Nothing is accrued twice: settling right after the mint mints nothing.
     settle(&mut f);
@@ -430,7 +537,7 @@ fn mint_to_accrues_the_active_onyc_buffer_and_mints_like_a_modular_path_after_th
     mint_multisig::switch_to_multisig(&mut f, multisig).unwrap();
     advance_clock_by(&mut f.svm, 3_153_600);
     let before = get_mint_supply(&f.svm, &f.mint);
-    let instruction = mint_to_ix(&f, amount, Some(per_mint));
+    let instruction = mint_to_ix(&f, amount, Some(per_mint), &excluded);
     send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
     let minted = get_mint_supply(&f.svm, &f.mint);
     assert_eq!(minted, before + accrual(before, 50_000, 3_153_600) + amount);

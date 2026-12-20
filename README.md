@@ -56,6 +56,8 @@ provides [modular offer execution](docs/MODULAR_TAKE_OFFER.md), currently for
 permissioned and permissionless NAV offers plus permissionless Prop AMM in both
 directions. Prop AMM applies its curve symmetrically to buys and sells. NAV offers
 can explicitly link the matching pair tracker for pressure relief without changing pricing.
+Worker offers [charge the configured input fee at request creation](docs/MODULAR_TAKE_OFFER.md#worker-fulfillment-requests)
+and escrow net input for partial or full fills at the current price.
 Buy offers can refill a selected Liquidity VaultConfig target before issuance. Permissionless
 execution uses the existing intermediary PDA and requires no approval.
 Offers independently select [source and destination vaults](docs/OFFER_VAULT_ROLES.md).
@@ -152,6 +154,10 @@ Read NAV, APY, signed NAV adjustment, circulating supply, and TVL directly from
 `["market_stats"]` over RPC (`pnpm cli market fetch --json`). This is a cached
 snapshot of `state.main_offer`; check `last_updated_at` and `last_updated_slot`.
 Refresh the excluded-balance cache first if its underlying holdings changed.
+`mint_to` re-sums all configured excluded balances after minting and before
+refreshing market stats. Callers must supply the active list's token accounts as
+ordered read-only remaining accounts. The exclusion refresh records the mint's
+time and slot when a list is configured. [Mint account requirements](docs/MODULAR_TAKE_OFFER.md#supply-exclusions)
 The seven market getter instructions have been removed on this branch; migrate
 their callers before deploying this build. The PDA layout and refresh instruction
 are unchanged. See [the integration guide](docs/INTEGRATION_GUIDE.md) for units,
@@ -191,7 +197,7 @@ transactions. Existing clients keep using `take_offer_v2` or
 
 **Mint Authority**: `transfer_mint_authority_to_program`, `transfer_mint_authority_to_boss`, `mint_to`
 
-**Market Info**: `refresh_market_stats`, `set_circulating_supply_excluded_accounts`, `update_circulating_supply_excluded_balance`
+**Market Info**: `refresh_market_stats`, `refresh_managed_token_market_stats`, `set_managed_token_supply_exclusions`, `refresh_managed_token_supply_exclusions`. Before ONyc's per-mint list is configured, use `set_circulating_supply_excluded_accounts` and `update_circulating_supply_excluded_balance`.
 
 ## CLI Tool
 
@@ -217,9 +223,15 @@ pnpm cli -n mainnet-prod state get
 
 The CLI accepts `NETWORK` or the `-n` / `--network` flag.
 
+After deploying programV6, `state update-excluded-balance` refreshes ONyc's
+per-mint supply exclusions when configured and uses the legacy owner list until
+then. [Supply exclusions](docs/MODULAR_TAKE_OFFER.md#supply-exclusions)
+
 ### Browser UI
 
 A browser UI under `scripts/ui/` exposes the generated IDL through a configurable runtime program ID and RPC URL. It supports injected Solana wallets, account/argument forms for every IDL instruction, automatic resolution of known state fields, PDAs, and ATAs, transaction simulation, wallet signing, and base58 export for external signing workflows.
+Use the CLI to build `mint_to` and exclusion refresh instructions that need
+remaining accounts. The browser form only builds the fixed IDL accounts.
 
 ```bash
 pnpm ui

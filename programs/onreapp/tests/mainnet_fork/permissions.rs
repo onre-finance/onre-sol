@@ -409,8 +409,8 @@ pub fn permission_table() -> Vec<Row> {
             },
         )
         .after(|world| give_onyc_mint_authority(world, &b())),
-        row("mint_to", Boss, SideBySide, |_| {
-            mint_to(&b(), 1_000_000_000)
+        row("mint_to", Boss, SideBySide, |w| {
+            mint_to(&w.fork, &b(), 1_000_000_000)
         }),
         row("mint_to", Boss, Switched, |w| {
             vec![mint_to_full(&w.fork, &b(), 1_000_000_000, w.multisig)]
@@ -677,7 +677,12 @@ pub fn permission_table() -> Vec<Row> {
                 &offers::redeem(&USDC),
                 &victim(),
                 PENDING_REQUEST,
-                3_000_000_000,
+                remaining_request_input(
+                    &w.fork,
+                    &offers::redeem(&USDC),
+                    &victim(),
+                    PENDING_REQUEST,
+                ),
                 w.multisig,
             )]
         }),

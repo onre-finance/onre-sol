@@ -877,22 +877,52 @@ export class ScriptHelper {
             .instruction();
     }
 
+    private async loadOnycExclusionAccounts(onycMint: PublicKey, tokenProgram: PublicKey) {
+        const [supplyExclusions] = PublicKey.findProgramAddressSync(
+            [Buffer.from("supply_exclusions"), onycMint.toBuffer()],
+            this.program.programId,
+        );
+        const perMint = await this.program.account.managedTokenSupplyExclusions.fetchNullable(supplyExclusions);
+        const legacy = perMint ? null : await this.program.account.circulatingSupplyExcludedAccounts.fetchNullable(this.pdas.circulatingSupplyExcludedAccountsPda);
+        const tokenAccounts = perMint
+            ? perMint.tokenAccounts.slice(0, perMint.count)
+            : (legacy?.owners ?? [])
+                  .filter((owner) => !owner.equals(PublicKey.default))
+                  .map((owner) => getAssociatedTokenAddressSync(onycMint, owner, true, tokenProgram));
+        const source = perMint ? "perMint" : legacy ? "legacy" : "unconfigured";
+
+        return {
+            supplyExclusions,
+            source,
+            remainingAccounts: tokenAccounts.map((pubkey) => ({ pubkey, isWritable: false, isSigner: false })),
+        };
+    }
+
     async buildUpdateCirculatingSupplyExcludedBalanceIx(params: { onycMint: PublicKey; signer: PublicKey; tokenProgram?: PublicKey }) {
-        const excludedAccounts = await this.program.account.circulatingSupplyExcludedAccounts.fetch(this.pdas.circulatingSupplyExcludedAccountsPda).catch((error: any) => {
-            const message = error?.message || String(error);
-            if (message.includes("Account does not exist") || message.includes("AccountNotFound")) {
-                throw new Error("Circulating supply excluded owners are not configured. Run `state set-excluded-owners` first.");
-            }
-            throw error;
-        });
+        const state = await this.getState();
+        if (!state.onycMint.equals(params.onycMint)) {
+            throw new Error("The supplied mint does not match the program's ONyc mint.");
+        }
         const tokenProgram = params.tokenProgram ?? TOKEN_PROGRAM_ID;
-        const remainingAccounts = excludedAccounts.owners
-            .filter((owner: PublicKey) => !owner.equals(PublicKey.default))
-            .map((owner: PublicKey) => ({
-                pubkey: getAssociatedTokenAddressSync(params.onycMint, owner, false, tokenProgram),
-                isWritable: false,
-                isSigner: false,
-            }));
+        const { supplyExclusions, source, remainingAccounts } = await this.loadOnycExclusionAccounts(params.onycMint, tokenProgram);
+        if (source === "perMint") {
+            return await this.program.methods
+                .refreshManagedTokenSupplyExclusions()
+                .accountsPartial({
+                    state: this.statePda,
+                    managedMint: params.onycMint,
+                    supplyExclusions,
+                    legacyExcludedBalance: this.pdas.circulatingSupplyExcludedBalancePda,
+                    payer: params.signer,
+                    systemProgram: anchor.web3.SystemProgram.programId,
+                })
+                .remainingAccounts(remainingAccounts)
+                .instruction();
+        }
+
+        if (source === "unconfigured") {
+            throw new Error("Circulating supply excluded owners are not configured. Run `state set-excluded-owners` first.");
+        }
 
         return await this.program.methods
             .updateCirculatingSupplyExcludedBalance()
@@ -903,6 +933,7 @@ export class ScriptHelper {
                 tokenProgram,
                 signer: params.signer,
                 systemProgram: anchor.web3.SystemProgram.programId,
+                supplyExclusions,
             })
             .remainingAccounts(remainingAccounts)
             .instruction();
@@ -1196,9 +1227,9 @@ export class ScriptHelper {
     }
 
     async buildMintToIx(params: { amount: number }) {
-        const state = await this.program.account.state.fetch(this.statePda);
-        const onycMint = state.onycMint as PublicKey;
-        const offer = (state.mainOffer as PublicKey).equals(PublicKey.default) ? PublicKey.default : (state.mainOffer as PublicKey);
+        const state = await this.getState();
+        const { onycMint, boss, mainOffer } = state;
+        const { supplyExclusions, source, remainingAccounts } = await this.loadOnycExclusionAccounts(onycMint, TOKEN_PROGRAM_ID);
 
         // After the one-way ONyc BUFFER switch, mint_to accrues the per-mint
         // ["buffer", mint] BUFFER and refreshes stats from the canonical Pricer, so it
@@ -1225,7 +1256,6 @@ export class ScriptHelper {
                   // Market stats come from the canonical Pricer after the switch.
                   managedMarketStats:
                       selectedStats.equals(PublicKey.default) || selectedStats.equals(this.pdas.marketStatsPda) ? null : selectedStats,
-                  supplyExclusions: pda(Buffer.from("supply_exclusions"), onycMint.toBuffer()),
               }
             : {
                   managedToken: null,
@@ -1236,14 +1266,15 @@ export class ScriptHelper {
                   perMintManagementToken: null,
                   perMintPerformanceToken: null,
                   managedMarketStats: null,
-                  supplyExclusions: null,
               };
 
         return await this.program.methods
             .mintTo(new BN(params.amount))
             .accountsPartial({
+                boss,
+                onycMint,
                 tokenProgram: TOKEN_PROGRAM_ID,
-                mainOffer: offer,
+                mainOffer,
                 bufferAccounts: {
                     bufferState: this.pdas.bufferStatePda,
                     reserveVaultOnycAccount: getAssociatedTokenAddressSync(onycMint, this.pdas.reserveVaultAuthorityPda, true, TOKEN_PROGRAM_ID),
@@ -1252,8 +1283,11 @@ export class ScriptHelper {
                 },
                 marketStats: this.pdas.marketStatsPda,
                 circulatingSupplyExcludedBalance: this.pdas.circulatingSupplyExcludedBalancePda,
+                supplyExclusions,
+                legacyExcludedAccounts: source === "perMint" ? null : this.pdas.circulatingSupplyExcludedAccountsPda,
                 ...perMint,
             })
+            .remainingAccounts(remainingAccounts)
             .instruction();
     }
 

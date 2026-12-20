@@ -304,7 +304,8 @@ flowchart TD
     MarketStats --> APY[APY]
     MarketStats --> Supply[Circulating supply]
 
-    CirculatingExclusions[Excluded owner list] --> ExcludedBalance[Excluded balance cache]
+    CirculatingExclusions[Legacy excluded owner list] -->|Until per-mint configuration| ExcludedBalance[Excluded balance cache]
+    ManagedExclusions[Per-mint exclusions] -->|After configuration| ExcludedBalance
     ExcludedBalance --> Supply
 
     BufferState[Buffer state] --> ReserveVault[Reserve vault]
@@ -404,8 +405,8 @@ flowchart TD
 | `PermissionlessAuthority` | `permissionless-1` | Intermediary authority for permissionless offer paths. |
 | `BufferState` | `buffer_state` | Buffer accrual and reserve configuration. |
 | `ReserveVaultAuthority` | `reserve_vault_authority` | Authority for the buffer reserve vault. |
-| `CirculatingSupplyExcludedAccounts` | `circ_supply_excl_accounts` | Owner list excluded from circulating supply. |
-| `CirculatingSupplyExcludedBalance` | `circ_supply_excl_balance` | Cached excluded ONYC balance. |
+| `CirculatingSupplyExcludedAccounts` | `circ_supply_excl_accounts` | Legacy owner list used until ONyc's per-mint exclusions are configured. |
+| `CirculatingSupplyExcludedBalance` | `circ_supply_excl_balance` | Cached excluded ONyc balance, mirrored from the per-mint cache once configured. |
 
 ### Configurable Vault Kinds
 

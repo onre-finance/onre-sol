@@ -1171,8 +1171,8 @@ export type Onreapp = {
     {
       "name": "cancelFulfillmentRequest",
       "docs": [
-        "Returns a request's unfilled escrow to its user and closes it; by the user or",
-        "the worker, also while the kill switch is active."
+        "Returns a request's unfilled escrow to its user and closes it. The upfront",
+        "fee stays in the fee vault. The user or worker can cancel while killed."
       ],
       "discriminator": [
         66,
@@ -2196,8 +2196,9 @@ export type Onreapp = {
     {
       "name": "createFulfillmentRequest",
       "docs": [
-        "Escrows input for a Worker-execution offer under a user-chosen `request_id`;",
-        "permissioned offers require an approval. Blocked by the kill switch."
+        "Pays the upfront fee and escrows net input for a Worker-execution offer",
+        "under a user-chosen `request_id`. Permissioned offers require an approval.",
+        "Blocked by the kill switch."
       ],
       "discriminator": [
         216,
@@ -2493,9 +2494,8 @@ export type Onreapp = {
         {
           "name": "userTokenOut",
           "docs": [
-            "The user's output ATA, created here at the user's expense so fills never pay",
-            "its rent: the worker would otherwise fund a new account on every partial fill",
-            "after the user closes it."
+            "The user's output ATA, created here at the user's expense if missing.",
+            "Fills recreate it at the worker's expense if it has since closed."
           ],
           "writable": true,
           "pda": {
@@ -2595,6 +2595,67 @@ export type Onreapp = {
         {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "feeTokenIn",
+          "docs": [
+            "The configured Fee vault's input ATA receives the upfront fee."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "config.feeVault",
+                "account": "takeOfferConfigAccounts"
+              },
+              {
+                "kind": "account",
+                "path": "tokenInProgram"
+              },
+              {
+                "kind": "account",
+                "path": "tokenInMint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
         }
       ],
       "args": [
@@ -4392,8 +4453,9 @@ export type Onreapp = {
     {
       "name": "fulfillFulfillmentRequest",
       "docs": [
-        "Worker fill of part or all of a request's unfilled input at the current price",
-        "and fee; a full fill closes the request. Blocked by the kill switch."
+        "Worker fill of part or all of the unfilled escrow at the current price.",
+        "The fee is paid at request creation. A full fill closes the request.",
+        "Blocked by the kill switch."
       ],
       "discriminator": [
         102,
@@ -4639,9 +4701,7 @@ export type Onreapp = {
         {
           "name": "userTokenOut",
           "docs": [
-            "The user's output ATA, created at request creation. Never created here, so the",
-            "worker cannot be made to fund it; if the user closed it, the fill fails and the",
-            "request can be cancelled."
+            "The user's output ATA. The worker recreates it if missing."
           ],
           "writable": true,
           "pda": {
@@ -7001,6 +7061,8 @@ export type Onreapp = {
         "Delegates to `mint_authority::mint_to` to mint ONyc tokens.",
         "Only the boss can call this instruction to mint ONyc tokens to their account.",
         "The program must have mint authority for the ONyc token.",
+        "Pass every configured excluded token account in order as read-only remaining",
+        "accounts. The exclusion cache is refreshed after minting, before market stats.",
         "Emits an `OnycTokensMintedEvent` upon success.",
         "",
         "# Arguments",
@@ -7232,7 +7294,41 @@ export type Onreapp = {
           "writable": true
         },
         {
-          "name": "circulatingSupplyExcludedBalance"
+          "name": "circulatingSupplyExcludedBalance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  105,
+                  114,
+                  99,
+                  95,
+                  115,
+                  117,
+                  112,
+                  112,
+                  108,
+                  121,
+                  95,
+                  101,
+                  120,
+                  99,
+                  108,
+                  95,
+                  98,
+                  97,
+                  108,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "managedToken",
@@ -7314,7 +7410,78 @@ export type Onreapp = {
         },
         {
           "name": "supplyExclusions",
-          "optional": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  117,
+                  112,
+                  112,
+                  108,
+                  121,
+                  95,
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  115,
+                  105,
+                  111,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "legacyExcludedAccounts",
+          "docs": [
+            "Required until per-mint exclusions are configured, even if this PDA is uninitialized."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  105,
+                  114,
+                  99,
+                  95,
+                  115,
+                  117,
+                  112,
+                  112,
+                  108,
+                  121,
+                  95,
+                  101,
+                  120,
+                  99,
+                  108,
+                  95,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  115
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -15156,7 +15323,9 @@ export type Onreapp = {
     {
       "name": "updateCirculatingSupplyExcludedBalance",
       "docs": [
-        "Refreshes the cached excluded ONyc balance from the configured owner ATAs."
+        "Refreshes the cached excluded ONyc balance from the configured owner ATAs",
+        "until per-mint exclusions are configured. Afterward, use",
+        "`refresh_managed_token_supply_exclusions`."
       ],
       "discriminator": [
         3,
@@ -15277,6 +15446,39 @@ export type Onreapp = {
         {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "supplyExclusions",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  117,
+                  112,
+                  112,
+                  108,
+                  121,
+                  95,
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  115,
+                  105,
+                  111,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -19139,6 +19341,11 @@ export type Onreapp = {
       "code": 6171,
       "name": "offerNotWhitelisted",
       "msg": "Only Whitelisted offers have a whitelist"
+    },
+    {
+      "code": 6172,
+      "name": "legacySupplyExclusionsRetired",
+      "msg": "ONyc per-mint supply exclusions are configured; use refresh_managed_token_supply_exclusions"
     }
   ],
   "types": [
@@ -20083,8 +20290,8 @@ export type Onreapp = {
     {
       "name": "fulfillmentRequest",
       "docs": [
-        "Escrowed input of a Worker-execution offer, filled by the worker at the price",
-        "and fee current at each fill. PDA `[\"fulfillment_request\", offer_config, user,",
+        "Escrowed input of a Worker-execution offer, filled by the worker at the current",
+        "price. PDA `[\"fulfillment_request\", offer_config, user,",
         "request_id_le]`; the escrow is the request's canonical ATA of the input mint.",
         "Closed, with its escrow, once fully filled or cancelled; rent returns to `user`."
       ],
@@ -20109,14 +20316,14 @@ export type Onreapp = {
           {
             "name": "inputAmount",
             "docs": [
-              "Gross input escrowed at creation, in input mint base units."
+              "Input escrowed at creation, net of the upfront fee, in mint base units."
             ],
             "type": "u64"
           },
           {
             "name": "fulfilledInputAmount",
             "docs": [
-              "Gross input already filled; the remainder stays escrowed."
+              "Escrowed input already filled; the remainder stays escrowed."
             ],
             "type": "u64"
           },
@@ -20196,19 +20403,22 @@ export type Onreapp = {
           {
             "name": "inputAmount",
             "docs": [
-              "Gross input filled by this fill."
+              "Escrowed input filled by this fill."
             ],
             "type": "u64"
           },
           {
             "name": "fulfilledInputAmount",
             "docs": [
-              "Gross input filled so far, this fill included."
+              "Escrowed input filled so far, this fill included."
             ],
             "type": "u64"
           },
           {
             "name": "feeAmount",
+            "docs": [
+              "Always zero because the fee was paid at creation."
+            ],
             "type": "u64"
           },
           {
@@ -20267,11 +20477,28 @@ export type Onreapp = {
           },
           {
             "name": "inputAmount",
+            "docs": [
+              "Gross input debited from the user."
+            ],
             "type": "u64"
           },
           {
             "name": "timestamp",
             "type": "i64"
+          },
+          {
+            "name": "feeAmount",
+            "docs": [
+              "Input transferred to the fee vault at creation."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "netInputAmount",
+            "docs": [
+              "Input available to fill or return on cancellation."
+            ],
+            "type": "u64"
           }
         ]
       }

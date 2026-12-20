@@ -380,7 +380,7 @@ struct Call {
     name: &'static str,
     instructions: Vec<Instruction>,
     target: usize,
-    /// The call as built is one the program must refuse (somebody else's request).
+    /// The call as built must fail, e.g. a retired refresh or somebody else's request.
     refused: bool,
 }
 
@@ -600,6 +600,11 @@ fn legacy_calls(world: &mut World) -> Vec<Call> {
         .fork
         .must(&redeem_create(&who, &USDC, 2_000_000_000, "mine"), &[&user]);
     let one = |name, mut instructions: Vec<Instruction>| call(name, instructions.remove(0));
+    let legacy_refresh = if world.stage == Stage::SideBySide {
+        refused
+    } else {
+        call
+    };
     vec![
         one(
             "take_offer_permissionless_v2",
@@ -621,7 +626,7 @@ fn legacy_calls(world: &mut World) -> Vec<Call> {
             redeem_cancel(&who, &victim(), &wk(), &USDC, PENDING_REDEMPTION).remove(0),
         ),
         one("refresh_market_stats", refresh(&who)),
-        call(
+        legacy_refresh(
             "update_circulating_supply_excluded_balance",
             build_update_circulating_supply_excluded_balance_ix(
                 &who,
@@ -998,7 +1003,7 @@ fn random_run(stage: Stage, seed: u64, steps: usize) -> (usize, usize) {
             14 if !traders[actor].requests.is_empty() => {
                 let (id, offer) = traders[actor].requests[0];
                 let address = request(&offer, &who, id);
-                let left = world.fork.token_amount(&ata(&address, &ONYC));
+                let left = remaining_request_input(&world.fork, &offer, &who, id);
                 let amount = if rng.range(0, 1) == 0 {
                     left
                 } else {
@@ -1035,7 +1040,9 @@ fn random_run(stage: Stage, seed: u64, steps: usize) -> (usize, usize) {
             16 if legacy_open => (
                 "legacy mint_to",
                 false,
-                world.fork.send(&mint_to(&boss.pubkey(), onyc), &[&boss]),
+                world
+                    .fork
+                    .send(&mint_to(&world.fork, &boss.pubkey(), onyc), &[&boss]),
             ),
             16 => {
                 let instruction = mint_to_full(&world.fork, &boss.pubkey(), onyc, world.multisig);
@@ -1264,6 +1271,12 @@ fn under_the_kill_switch_nothing_trades_in_either_system() {
         // Users can still take their escrowed tokens back.
         let owner = key(VICTIM);
         let before = world.fork.balance(&victim(), &ONYC);
+        let escrowed = remaining_request_input(
+            &world.fork,
+            &offers::redeem(&USDC),
+            &victim(),
+            PENDING_REQUEST,
+        );
         let cancel = cancel_request(
             &world.fork,
             &victim(),
@@ -1274,7 +1287,7 @@ fn under_the_kill_switch_nothing_trades_in_either_system() {
         world.fork.must_v0(&[cancel], &[&owner]);
         assert_eq!(
             world.fork.balance(&victim(), &ONYC),
-            before + 3_000_000_000,
+            before + escrowed,
             "{stage:?}"
         );
     }
@@ -1333,6 +1346,7 @@ fn a_request_is_cancelled_only_by_its_owner_or_an_operator_and_pays_its_owner() 
     let balances = |world: &World, who: &Pubkey| world.fork.balance(who, &ONYC);
 
     // The modular request: the owner or the worker.
+    let escrowed = remaining_request_input(&world.fork, &offer, &victim(), PENDING_REQUEST);
     for (who, allowed) in [
         (attacker(), false),
         (key(ADMIN), false),
@@ -1352,7 +1366,7 @@ fn a_request_is_cancelled_only_by_its_owner_or_an_operator_and_pays_its_owner() 
         );
         let outcome = copy.fork.send_v0(&[cancel], &[&who]);
         assert_eq!(outcome.ok(), allowed, "modular cancel by {}", who.pubkey());
-        let returned = if allowed { 3_000_000_000 } else { 0 };
+        let returned = if allowed { escrowed } else { 0 };
         assert_eq!(balances(&copy, &victim()), before.0 + returned);
         if who.pubkey() != victim() {
             assert_eq!(
@@ -1409,7 +1423,7 @@ fn a_fill_pays_the_owner_of_the_request_whatever_the_worker_is_told() {
         &offer,
         &victim(),
         PENDING_REQUEST,
-        3_000_000_000,
+        remaining_request_input(&world.fork, &offer, &victim(), PENDING_REQUEST),
         world.multisig,
     );
     // Slot 9 is `user`, slot 13 `user_token_out`.
@@ -1729,7 +1743,10 @@ fn slippage_deadline_amount_and_cap_limits_hold() {
         .ok());
     assert!(!world
         .fork
-        .send(&mint_to(&boss.pubkey(), 60_000_000_000), &[&boss])
+        .send(
+            &mint_to(&world.fork, &boss.pubkey(), 60_000_000_000),
+            &[&boss]
+        )
         .ok());
     // Below it buys work until the supply cap, and never beyond.
     let mut bought = 0;

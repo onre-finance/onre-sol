@@ -1,7 +1,9 @@
 //! Escrowed fulfillment requests against Worker-execution offers.
 use super::mint_multisig::{expect_error, send};
 use super::*;
-use onreapp::instructions::{FulfillmentRequestCancelledEvent, FulfillmentRequestFilledEvent};
+use onreapp::instructions::{
+    FulfillmentRequestCancelledEvent, FulfillmentRequestFilledEvent, FulfillmentRequestedEvent,
+};
 
 /// A user holding 990_000_000 managed tokens (bought at NAV 2.0), a Worker sell
 /// offer in `mode` paying from a Liquidity vault funded with 5 asset tokens, and a
@@ -64,6 +66,7 @@ fn create_ix(
             token_out_program: out_program,
             associated_token_program: ATA_PROGRAM_ID,
             system_program: SYSTEM_PROGRAM_ID,
+            fee_token_in: derive_ata(&vault(VaultKind::Fee), &mint, &program),
         },
         instruction::CreateFulfillmentRequest {
             request_id,
@@ -147,7 +150,41 @@ fn lamports(f: &Fixture, key: Pubkey) -> u64 {
 fn worker_fills_partially_at_each_fills_price_and_a_full_fill_closes_the_request() {
     for token_2022 in [false, true] {
         let (mut f, worker) = worker_fixture(token_2022, OfferMode::Worker);
-        let request = create(&mut f, 1, 900_000_000);
+        let set_minimum_fee = |f: &mut Fixture, minimum_fee_amount| {
+            let instruction = ix(
+                accounts::UpdateFeeConfig {
+                    fee_config: f.fee,
+                    fee_vault: vault(VaultKind::Fee),
+                    state: find_state_pda().0,
+                    boss: f.boss.pubkey(),
+                },
+                instruction::UpdateFeeConfig {
+                    basis_points: 100,
+                    minimum_fee_amount,
+                },
+            );
+            send(&mut f.svm, &[instruction], &[&f.boss]).unwrap();
+        };
+        // The configured minimum exceeds the 1% fee on this request.
+        set_minimum_fee(&mut f, 12_000_000);
+        let invalid = create_ix(&f, 1, 12_000_000, Some(f.approval()));
+        expect_error(f.send(invalid), OnreError::InvalidAmount);
+        let instruction = create_ix(&f, 1, 900_000_000, Some(f.approval()));
+        let result = f.send(instruction).unwrap();
+        let request = request_pda(&f, 1);
+        let created: FulfillmentRequestedEvent = emitted(&result);
+        assert_eq!(
+            (
+                created.input_amount,
+                created.fee_amount,
+                created.net_input_amount
+            ),
+            (900_000_000, 12_000_000, 888_000_000)
+        );
+        assert_eq!(
+            f.balance(f.mint, vault(VaultKind::Fee), f.token_program),
+            12_000_000
+        );
         let stored: FulfillmentRequest = read(&f.svm, request);
         assert_eq!(
             (stored.offer_config, stored.user, stored.request_id),
@@ -155,15 +192,15 @@ fn worker_fills_partially_at_each_fills_price_and_a_full_fill_closes_the_request
         );
         assert_eq!(
             (stored.input_amount, stored.fulfilled_input_amount),
-            (900_000_000, 0)
+            (888_000_000, 0)
         );
         assert_eq!(
             f.balance(f.mint, f.user.pubkey(), f.token_program),
             90_000_000
         );
-        assert_eq!(get_token_balance(&f.svm, &escrow(&f, request)), 900_000_000);
+        assert_eq!(get_token_balance(&f.svm, &escrow(&f, request)), 888_000_000);
 
-        // 1% fee on the fill; the net input is burned and paid at NAV 2.0.
+        // The entire fill input is burned and paid at NAV 2.0.
         let result = fill(&mut f, &worker, request, 400_000_000).unwrap();
         let executed = executed_event(&result);
         assert_eq!(executed.user, f.user.pubkey());
@@ -173,25 +210,27 @@ fn worker_fills_partially_at_each_fills_price_and_a_full_fill_closes_the_request
         );
         assert_eq!(
             (executed.gross_input_amount, executed.fee_amount),
-            (400_000_000, 4_000_000)
+            (400_000_000, 0)
         );
         let filled: FulfillmentRequestFilledEvent = emitted(&result);
         assert_eq!(
             (filled.input_amount, filled.fulfilled_input_amount),
             (400_000_000, 400_000_000)
         );
-        assert_eq!((filled.amount_out, filled.price), (792_000, 2_000_000_000));
+        assert_eq!((filled.amount_out, filled.price), (800_000, 2_000_000_000));
         assert!(!filled.fully_fulfilled);
         assert_eq!(
             f.balance(f.asset, f.user.pubkey(), f.asset_program),
-            8_792_000
+            8_800_000
         );
-        assert_eq!(get_token_balance(&f.svm, &escrow(&f, request)), 500_000_000);
-        assert_eq!(get_mint_supply(&f.svm, &f.mint), 594_000_000);
+        assert_eq!(get_token_balance(&f.svm, &escrow(&f, request)), 488_000_000);
+        assert_eq!(get_mint_supply(&f.svm, &f.mint), 590_000_000);
         let stored: FulfillmentRequest = read(&f.svm, request);
         assert_eq!(stored.fulfilled_input_amount, 400_000_000);
 
-        // The next fill uses the price and fee current at that time.
+        // A fee update exceeding the remaining input cannot affect this request.
+        set_minimum_fee(&mut f, 500_000_000);
+        // The next fill uses the price current at that time.
         let now = get_clock_time(&f.svm);
         let instruction = ix(
             accounts::AddPricerVector {
@@ -213,32 +252,103 @@ fn worker_fills_partially_at_each_fills_price_and_a_full_fill_closes_the_request
         advance_clock_by(&mut f.svm, 100);
         let rent = lamports(&f, request) + lamports(&f, escrow(&f, request));
         let user_lamports = lamports(&f, f.user.pubkey());
-        let result = fill(&mut f, &worker, request, 500_000_000).unwrap();
+        let result = fill(&mut f, &worker, request, 488_000_000).unwrap();
         let filled: FulfillmentRequestFilledEvent = emitted(&result);
         assert_eq!(
             (filled.fulfilled_input_amount, filled.fee_amount),
-            (900_000_000, 5_000_000)
+            (888_000_000, 0)
         );
         assert_eq!(
             (filled.amount_out, filled.price),
-            (1_485_000, 3_000_000_000)
+            (1_464_000, 3_000_000_000)
         );
         assert!(filled.fully_fulfilled);
         assert_eq!(
             f.balance(f.asset, f.user.pubkey(), f.asset_program),
-            10_277_000
+            10_264_000
         );
         assert_eq!(
             f.balance(f.mint, vault(VaultKind::Fee), f.token_program),
-            9_000_000
+            12_000_000
         );
-        assert_eq!(get_mint_supply(&f.svm, &f.mint), 99_000_000);
+        assert_eq!(get_mint_supply(&f.svm, &f.mint), 102_000_000);
         // Request and escrow are closed; the user, who paid their rent, gets it back.
         assert!(f.svm.get_account(&request).is_none());
         assert!(f.svm.get_account(&escrow(&f, request)).is_none());
         assert_eq!(lamports(&f, f.user.pubkey()), user_lamports + rent);
         // The request ID is free again.
+        set_minimum_fee(&mut f, 5);
         create(&mut f, 1, 1_000_000);
+    }
+}
+
+#[test]
+fn request_creation_rejects_an_output_transfer_fee_before_charging_input() {
+    let (mut f, _) = worker_fixture(true, OfferMode::Worker);
+    let fee_mint =
+        create_mint_2022_with_transfer_fee(&mut f.svm, &f.boss, 6, &f.boss.pubkey(), 100, 1000);
+    let mut asset = f.svm.get_account(&fee_mint).unwrap();
+    let supply = get_mint_supply(&f.svm, &f.asset);
+    asset.data[36..44].copy_from_slice(&supply.to_le_bytes());
+    f.svm.set_account(f.asset, asset).unwrap();
+
+    let user_before = f.balance(f.mint, f.user.pubkey(), f.token_program);
+    let fee_ata = derive_ata(&vault(VaultKind::Fee), &f.mint, &f.token_program);
+    let fee_ata_before = f.svm.get_account(&fee_ata);
+    let request = request_pda(&f, 1);
+    let instruction = create_ix(&f, 1, 100_000_000, Some(f.approval()));
+
+    expect_error(f.send(instruction), OnreError::TransferFeeNotSupported);
+    assert_eq!(
+        f.balance(f.mint, f.user.pubkey(), f.token_program),
+        user_before
+    );
+    assert_eq!(f.svm.get_account(&fee_ata), fee_ata_before);
+    assert!(f.svm.get_account(&request).is_none());
+    assert!(f.svm.get_account(&escrow(&f, request)).is_none());
+}
+
+#[test]
+fn request_creation_rejects_a_transfer_fee_scheduled_for_a_future_epoch() {
+    use spl_token_2022::extension::transfer_fee::instruction::set_transfer_fee;
+
+    for on_input in [true, false] {
+        let (mut f, _) = worker_fixture(true, OfferMode::Worker);
+        let mint = if on_input { f.mint } else { f.asset };
+        let fee_mint =
+            create_mint_2022_with_transfer_fee(&mut f.svm, &f.boss, 6, &f.boss.pubkey(), 0, 0);
+        let mut mint_account = f.svm.get_account(&mint).unwrap();
+        let fee_account = f.svm.get_account(&fee_mint).unwrap();
+        let mut data = fee_account.data;
+        // Preserve the real mint's base metadata, including its decimals and supply.
+        data[..82].copy_from_slice(&mint_account.data[..82]);
+        mint_account.data = data;
+        f.svm.set_account(mint, mint_account).unwrap();
+
+        // Token-2022 schedules the new fee for a later epoch. The current fee is zero.
+        let schedule = set_transfer_fee(
+            &TOKEN_2022_PROGRAM_ID,
+            &mint,
+            &f.boss.pubkey(),
+            &[],
+            100,
+            1_000,
+        )
+        .unwrap();
+        send(&mut f.svm, &[schedule], &[&f.boss]).unwrap();
+
+        let user_before = f.balance(f.mint, f.user.pubkey(), f.token_program);
+        let fee_ata = derive_ata(&vault(VaultKind::Fee), &f.mint, &f.token_program);
+        let fee_ata_before = f.svm.get_account(&fee_ata);
+        let request = request_pda(&f, 1);
+        let instruction = create_ix(&f, 1, 100_000_000, Some(f.approval()));
+        expect_error(f.send(instruction), OnreError::TransferFeeNotSupported);
+        assert_eq!(
+            f.balance(f.mint, f.user.pubkey(), f.token_program),
+            user_before
+        );
+        assert_eq!(f.svm.get_account(&fee_ata), fee_ata_before);
+        assert!(f.svm.get_account(&request).is_none());
     }
 }
 
@@ -272,7 +382,7 @@ fn request_access_follows_the_offer_and_ids_are_unique_per_open_request() {
     f.send_without_approval(instruction).unwrap();
     assert_eq!(
         read::<FulfillmentRequest>(&f.svm, request_pda(&f, 1)).input_amount,
-        1_000_000
+        990_000
     );
 
     // Instant offers do not take requests.
@@ -294,7 +404,7 @@ fn fills_are_worker_only_and_bounded_and_the_kill_switch_stops_them_but_not_canc
     expect_error(fill(&mut f, &user, request, 1), OnreError::InvalidWorker);
     expect_error(fill(&mut f, &worker, request, 0), OnreError::InvalidAmount);
     expect_error(
-        fill(&mut f, &worker, request, 900_000_001),
+        fill(&mut f, &worker, request, 891_000_001),
         OnreError::FulfillmentAmountExceedsRemaining,
     );
     fill(&mut f, &worker, request, 400_000_000).unwrap();
@@ -324,11 +434,11 @@ fn fills_are_worker_only_and_bounded_and_the_kill_switch_stops_them_but_not_canc
     let cancelled: FulfillmentRequestCancelledEvent = emitted(&result);
     assert_eq!(
         (cancelled.returned_amount, cancelled.cancelled_by),
-        (500_000_000, worker.pubkey())
+        (491_000_000, worker.pubkey())
     );
     assert_eq!(
         f.balance(f.mint, f.user.pubkey(), f.token_program),
-        590_000_000
+        581_000_000
     );
     assert!(f.svm.get_account(&request).is_none());
     assert!(f.svm.get_account(&escrow(&f, request)).is_none());
@@ -345,50 +455,41 @@ fn the_user_cancels_and_a_full_fill_sweeps_unsolicited_escrow_surplus_to_the_fee
     assert!(f.svm.get_account(&request).is_none());
     assert_eq!(
         f.balance(f.mint, f.user.pubkey(), f.token_program),
-        990_000_000
+        989_000_000
     );
 
     // A donation to the escrow would otherwise block closing it on the final fill.
     let request = create(&mut f, 2, 100_000_000);
-    f.seed_tokens(f.mint, request, 100_001_000);
-    let result = fill(&mut f, &worker, request, 100_000_000).unwrap();
+    f.seed_tokens(f.mint, request, 99_001_000);
+    let result = fill(&mut f, &worker, request, 99_000_000).unwrap();
     let filled: FulfillmentRequestFilledEvent = emitted(&result);
     assert_eq!(filled.surplus_amount, 1_000);
     assert!(f.svm.get_account(&request).is_none());
     assert!(f.svm.get_account(&escrow(&f, request)).is_none());
     assert_eq!(
         f.balance(f.mint, vault(VaultKind::Fee), f.token_program),
-        1_000_000 + 1_000
+        2_000_000 + 1_000
     );
 }
 
 #[test]
-fn the_user_funds_their_output_account_and_fills_never_create_it() {
+fn worker_recreates_a_missing_output_account_when_filling() {
     let (mut f, worker) = worker_fixture(false, OfferMode::Worker);
     let user_out = derive_ata(&f.user.pubkey(), &f.asset, &f.asset_program);
 
     // Creating the request creates the missing output account at the user's expense.
     f.svm.set_account(user_out, Account::default()).unwrap();
-    let worker_lamports = lamports(&f, worker.pubkey());
     let request = create(&mut f, 1, 100_000_000);
     assert_eq!(f.svm.get_account(&user_out).unwrap().owner, f.asset_program);
 
-    // Fills never create it: if the user closes it, the fill fails without costing
-    // the worker rent, and the request can still be cancelled.
+    // If the user closes it, the worker pays the rent to recreate it.
     f.svm.set_account(user_out, Account::default()).unwrap();
-    let failed = fill(&mut f, &worker, request, 50_000_000).unwrap_err();
-    assert!(
-        matches!(
-            failed.err,
-            TransactionError::InstructionError(_, InstructionError::Custom(3012))
-        ),
-        "{:?}",
-        failed.meta.logs
-    );
-    let instruction = cancel_ix(&f, worker.pubkey(), request);
-    send(&mut f.svm, &[instruction], &[&worker]).unwrap();
-    // Only transaction fees, no account rent.
-    assert!(lamports(&f, worker.pubkey()) + 50_000 >= worker_lamports);
+    let worker_lamports = lamports(&f, worker.pubkey());
+    let user_lamports = lamports(&f, f.user.pubkey());
+    fill(&mut f, &worker, request, 50_000_000).unwrap();
+    assert_eq!(f.svm.get_account(&user_out).unwrap().owner, f.asset_program);
+    assert!(worker_lamports - lamports(&f, worker.pubkey()) >= lamports(&f, user_out));
+    assert_eq!(lamports(&f, f.user.pubkey()), user_lamports);
 }
 
 /// Idempotent ATA program `Create` of `owner`'s `mint` account, paid by `payer`.
@@ -417,8 +518,8 @@ fn a_precreated_escrow_account_cannot_block_a_request_id() {
     let instruction = create_ata_ix(stranger.pubkey(), request_pda(&f, 1), mint, program);
     send(&mut f.svm, &[instruction], &[&stranger]).unwrap();
     let request = create(&mut f, 1, 100_000_000);
-    assert_eq!(get_token_balance(&f.svm, &escrow(&f, request)), 100_000_000);
-    fill(&mut f, &worker, request, 100_000_000).unwrap();
+    assert_eq!(get_token_balance(&f.svm, &escrow(&f, request)), 99_000_000);
+    fill(&mut f, &worker, request, 99_000_000).unwrap();
     assert!(f.svm.get_account(&request).is_none());
 }
 
@@ -463,7 +564,8 @@ fn execute_once(mode: OfferMode, direction: OfferDirection, kind: QuoterKind) ->
         }
         .unwrap();
         let request = request_pda(&f, 1);
-        fill(&mut f, &worker, request, gross).unwrap()
+        let net = read::<FulfillmentRequest>(&f.svm, request).input_amount;
+        fill(&mut f, &worker, request, net).unwrap()
     } else {
         let instruction = f.take(gross, 0);
         if permissioned {
@@ -507,7 +609,7 @@ fn execute_once(mode: OfferMode, direction: OfferDirection, kind: QuoterKind) ->
 }
 
 #[test]
-fn a_fill_executes_exactly_like_take_offer_with_the_offers_quoter_fee_and_custody() {
+fn a_full_fill_matches_instant_custody_and_pricing_with_the_fee_paid_upfront() {
     for (instant, worker) in [
         (OfferMode::Permissioned, OfferMode::Worker),
         (OfferMode::Permissionless, OfferMode::WorkerPermissionless),
@@ -518,8 +620,11 @@ fn a_fill_executes_exactly_like_take_offer_with_the_offers_quoter_fee_and_custod
                 OfferDirection::AssetToManaged,
                 OfferDirection::ManagedToAsset,
             ] {
-                let expected = execute_once(instant, direction, kind);
+                let mut expected = execute_once(instant, direction, kind);
                 assert!(expected.accounting[3] > 0);
+                // The worker fill logs escrowed input and no additional fee.
+                expected.accounting[0] = expected.accounting[2];
+                expected.accounting[1] = 0;
                 assert_eq!(
                     execute_once(worker, direction, kind),
                     expected,

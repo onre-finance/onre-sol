@@ -124,8 +124,9 @@ pub mod onreapp {
         )
     }
 
-    /// Escrows input for a Worker-execution offer under a user-chosen `request_id`;
-    /// permissioned offers require an approval. Blocked by the kill switch.
+    /// Pays the upfront fee and escrows net input for a Worker-execution offer
+    /// under a user-chosen `request_id`. Permissioned offers require an approval.
+    /// Blocked by the kill switch.
     pub fn create_fulfillment_request(
         ctx: Context<CreateFulfillmentRequest>,
         request_id: u64,
@@ -135,8 +136,9 @@ pub mod onreapp {
         fulfillment::create_fulfillment_request(ctx, request_id, input_amount, approval_message)
     }
 
-    /// Worker fill of part or all of a request's unfilled input at the current price
-    /// and fee; a full fill closes the request. Blocked by the kill switch.
+    /// Worker fill of part or all of the unfilled escrow at the current price.
+    /// The fee is paid at request creation. A full fill closes the request.
+    /// Blocked by the kill switch.
     pub fn fulfill_fulfillment_request(
         ctx: Context<FulfillFulfillmentRequest>,
         input_amount: u64,
@@ -144,8 +146,8 @@ pub mod onreapp {
         fulfillment::fulfill_fulfillment_request(ctx, input_amount)
     }
 
-    /// Returns a request's unfilled escrow to its user and closes it; by the user or
-    /// the worker, also while the kill switch is active.
+    /// Returns a request's unfilled escrow to its user and closes it. The upfront
+    /// fee stays in the fee vault. The user or worker can cancel while killed.
     pub fn cancel_fulfillment_request(ctx: Context<CancelFulfillmentRequest>) -> Result<()> {
         fulfillment::cancel_fulfillment_request(ctx)
     }
@@ -969,6 +971,8 @@ pub mod onreapp {
     /// Delegates to `mint_authority::mint_to` to mint ONyc tokens.
     /// Only the boss can call this instruction to mint ONyc tokens to their account.
     /// The program must have mint authority for the ONyc token.
+    /// Pass every configured excluded token account in order as read-only remaining
+    /// accounts. The exclusion cache is refreshed after minting, before market stats.
     /// Emits an `OnycTokensMintedEvent` upon success.
     ///
     /// # Arguments
@@ -999,7 +1003,9 @@ pub mod onreapp {
         market_info::set_circulating_supply_excluded_accounts(ctx, owners)
     }
 
-    /// Refreshes the cached excluded ONyc balance from the configured owner ATAs.
+    /// Refreshes the cached excluded ONyc balance from the configured owner ATAs
+    /// until per-mint exclusions are configured. Afterward, use
+    /// `refresh_managed_token_supply_exclusions`.
     pub fn update_circulating_supply_excluded_balance(
         ctx: Context<UpdateCirculatingSupplyExcludedBalance>,
     ) -> Result<()> {

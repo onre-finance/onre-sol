@@ -59,9 +59,10 @@ pub struct RefreshMarketStats<'info> {
 
 /// Recomputes and writes the canonical market-stats PDA without requiring admin access.
 ///
-/// Circulating supply uses the cached excluded-balance PDA. Call
-/// `update_circulating_supply_excluded_balance` first when excluded owner
-/// balances need to be included in the next market-stats snapshot.
+/// Circulating supply uses the cached excluded-balance PDA. To refresh excluded
+/// balances before taking a market-stats snapshot, call
+/// `refresh_managed_token_supply_exclusions` once per-mint exclusions are configured.
+/// Until then, call `update_circulating_supply_excluded_balance`.
 pub fn refresh_market_stats(ctx: Context<RefreshMarketStats>) -> Result<()> {
     let main_offer = load_main_offer(
         ctx.program_id,

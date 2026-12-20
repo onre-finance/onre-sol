@@ -1,7 +1,7 @@
 use super::{
     buffer, liquidity_target, permissions, prop_amm,
-    quote::{quote_offer, OfferQuote},
-    settlement, validation, Execution, ExecutionAccounts, TakeOffer,
+    quote::{configured_input_fee, quote_offer, OfferQuote},
+    settlement, validation, Execution, ExecutionAccounts, Route, TakeOffer,
 };
 use crate::{
     instructions::buffer::modular_accrual,
@@ -80,8 +80,8 @@ pub fn take_offer(
 }
 
 /// One offer execution, shared by `take_offer` and worker fills: validates the
-/// configuration against the route, authorizes, quotes at the current price and
-/// fee, sizes the buy refill, accrues the active BUFFER, records pressure,
+/// configuration against the route, authorizes, quotes at the current price,
+/// sizes the buy refill, accrues the active BUFFER, records pressure,
 /// settles, then refreshes BUFFER supply and market stats. Returns the executed
 /// quote.
 pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
@@ -98,10 +98,15 @@ pub(crate) fn execute<'info, A: ExecutionAccounts<'info>>(
         let e = a.execution()?;
         let route = validation::validate(program_id, &e, authority_bump)?;
         authorize(&e)?;
+        let fee_amount = if matches!(e.route, Route::Escrow { .. }) {
+            0
+        } else {
+            configured_input_fee(&e.config.fee_config, gross_input_amount)?
+        };
         let mut quote = quote_offer(
             &e.config.pricer,
-            &e.config.fee_config,
             gross_input_amount,
+            fee_amount,
             route.direction,
             e.token_in_mint.decimals,
             e.token_out_mint.decimals,

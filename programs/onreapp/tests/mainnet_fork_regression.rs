@@ -3,7 +3,8 @@
 //!
 //! Every step runs on two copies of the snapshot, one per binary, and must give the
 //! same result (success or the same error), the same events, and the same bytes in
-//! every snapshot account and every account the step touches.
+//! every snapshot account and every account the step touches. The mainnet mint
+//! comparison refreshes exclusions explicitly in the same slot.
 mod common;
 #[path = "mainnet_fork/mod.rs"]
 mod fork;
@@ -79,6 +80,51 @@ impl World {
     ) -> Outcome {
         let outcome = self.pair.send(what, |_| instructions.clone(), signers);
         self.pair.assert_same_state(what, &self.watched);
+        self.record_compute(what, &outcome);
+        outcome
+    }
+
+    fn mint(&mut self, what: &str, boss: &Keypair, amount: u64) -> Outcome {
+        let current = self.pair.current.send(
+            &mint_to(&self.pair.current, &boss.pubkey(), amount),
+            &[boss],
+        );
+        let mut comparable = current.clone();
+        if current.ok() {
+            // The snapshot's excluded ATA belongs to the original boss and is
+            // unchanged by this mint. Refresh on mainnet in the same slot.
+            let mut refresh = build_update_circulating_supply_excluded_balance_ix(
+                &boss.pubkey(),
+                &ONYC,
+                &modular::legacy_excluded_token_accounts(&self.pair.mainnet),
+                &TOKEN_PROGRAM_ID,
+            );
+            refresh.accounts.remove(7); // Mainnet predates the per-mint cache meta.
+            let refreshed = send_tx(&mut self.pair.mainnet.svm, &[refresh], &[boss])
+                .expect("standalone mainnet exclusion refresh");
+            let event = refreshed
+                .logs
+                .iter()
+                .find_map(|line| line.strip_prefix("Program data: "))
+                .expect("mainnet exclusion refresh event");
+            let index = comparable
+                .events
+                .iter()
+                .position(|value| value == event)
+                .expect("mint_to must emit the same exclusion refresh event");
+            comparable.events.remove(index);
+        }
+        let mainnet = self.pair.mainnet.send(
+            &mint_to(&self.pair.mainnet, &boss.pubkey(), amount),
+            &[boss],
+        );
+        assert_eq!(mainnet, comparable, "{what}: the two binaries disagree");
+        self.pair.assert_same_state(what, &self.watched);
+        self.record_compute(what, &current);
+        current
+    }
+
+    fn record_compute(&mut self, what: &str, outcome: &Outcome) {
         if outcome.ok() {
             self.compute.push((
                 what.to_string(),
@@ -86,7 +132,6 @@ impl World {
                 self.pair.current.last_compute_units,
             ));
         }
-        outcome
     }
 
     fn must(&mut self, what: &str, instructions: Vec<Instruction>, signers: &[&Keypair]) {
@@ -569,15 +614,11 @@ fn buffer_settlement_minting_and_stats_match_over_time() {
         settle(&worker.pubkey()),
         &[&worker],
     );
-    w.must(
-        "mint_to",
-        mint_to(&boss.pubkey(), 123_456_789_000),
-        &[&boss],
-    );
+    assert!(w.mint("mint_to", &boss, 123_456_789_000).ok());
     assert!(!w
         .step(
             "mint_to by the worker",
-            mint_to(&worker.pubkey(), 1),
+            mint_to(&w.pair.current, &worker.pubkey(), 1),
             &[&worker]
         )
         .ok());
@@ -628,11 +669,7 @@ fn buffer_settlement_minting_and_stats_match_over_time() {
         w.pair.current.supply(&ONYC) > supply,
         "the BUFFER minted nothing"
     );
-    w.must(
-        "mint_to after accrual",
-        mint_to(&boss.pubkey(), 1_000_000_000),
-        &[&boss],
-    );
+    assert!(w.mint("mint_to after accrual", &boss, 1_000_000_000).ok());
 
     // The published stats are consistent with themselves.
     let stats = w.stats();
@@ -1010,10 +1047,10 @@ fn a_random_sequence_of_legacy_activity_matches_step_by_step() {
                 settle(&worker.pubkey()),
                 &[&worker],
             ),
-            _ => w.step(
+            _ => w.mint(
                 &format!("#{step} mint_to"),
-                mint_to(&boss.pubkey(), rng.range(1, 50_000_000_000_000)),
-                &[&boss],
+                &boss,
+                rng.range(1, 50_000_000_000_000),
             ),
         };
         if outcome.ok() {
@@ -1166,7 +1203,7 @@ fn compute_units_stay_close_to_the_deployed_program() {
         refresh(&worker.pubkey()),
         &[&worker],
     );
-    w.must("mint_to", mint_to(&boss.pubkey(), 1_000_000_000), &[&boss]);
+    assert!(w.mint("mint_to", &boss, 1_000_000_000).ok());
     println!(
         "{:<32} {:>10} {:>10} {:>8}",
         "instruction", "mainnet", "current", "change"
@@ -1227,15 +1264,15 @@ fn removed_and_changed_entry_points_fail_without_touching_state() {
 
     // `mint_to` with the account list of the deployed program.
     let boss = fork.boss.insecure_clone();
-    let mut old_mint = mint_to(&boss.pubkey(), 1_000_000_000).remove(0);
-    old_mint.accounts.truncate(15);
+    let updated_mint = mint_to(&fork, &boss.pubkey(), 1_000_000_000);
+    let mut old_mint = updated_mint[0].clone();
+    old_mint.accounts.truncate(DEPLOYED_MINT_TO_ACCOUNT_COUNT);
     assert!(!fork.send(&[old_mint.clone()], &[&boss]).ok());
     assert_eq!(fork.accounts(&watched), before);
 
-    // The same old `mint_to` is what mainnet accepts today, and the new list with
-    // its placeholders works on both: clients can switch before the upgrade.
+    // Both account lists work on mainnet, so clients can switch before the upgrade.
     let mut mainnet = Fork::new(Binary::Mainnet);
     mainnet.must(&[old_mint], &[&boss]);
-    mainnet.must(&mint_to(&boss.pubkey(), 1_000_000_000), &[&boss]);
-    fork.must(&mint_to(&boss.pubkey(), 1_000_000_000), &[&boss]);
+    mainnet.must(&updated_mint, &[&boss]);
+    fork.must(&updated_mint, &[&boss]);
 }

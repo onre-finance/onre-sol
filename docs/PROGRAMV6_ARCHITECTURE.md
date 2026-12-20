@@ -45,7 +45,7 @@ flowchart TB
         LVaults["Offer vault, redemption vault,<br/>ConfigurableVaults (fees, proceeds)"]
         LBuf["BufferState singleton<br/>+ reserve / management / performance vaults"]
         LWork["settle_buffer<br/>refresh_market_stats"]
-        LExcl["Excluded owners + cached balance"]
+        LExcl["Legacy excluded balance cache"]
     end
 
     subgraph MODULAR["Modular (new) - EVM-aligned"]
@@ -112,7 +112,7 @@ flowchart TB
     MIx -->|"ONyc before switch"| LBuf
     MIx -->|"ONyc after switch,<br/>every other mint always"| MBuf
     Pricer -->|"NAV from canonical Pricer"| Stats
-    MExcl -->|"also writes legacy cache"| LExcl
+    MExcl -->|"mirrors ONyc balance from configuration onward"| LExcl
     OfferCfg -.->|"may reuse as custody"| LVaults
     Flag -->|"selects active ONyc BUFFER"| LBuf
     Flag --> MBuf

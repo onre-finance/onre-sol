@@ -113,7 +113,7 @@ entry, have the smallest.
 | ConfigurableVault | VaultConfig | Kind, instance ID, withdrawal destination, refill target, refill share (Solana-only), bump, hard-wall target (Solana-only). |
 | BufferState | ManagedTokenBufferState | Managed mint, three vault references, supply baseline, watermark, accrual time, APR, fee settings, bump. |
 | OfferConfig | OfferConfig | Directed mint pair, instance ID, access, execution, direction, pricer/quoter/pressure-state/fee/proceeds/source/destination references, decimals, enabled, bump. |
-| FulfillmentRequest | FulfillmentRequest | Offer, user, numeric request ID, gross input, fulfilled gross input, bump. |
+| FulfillmentRequest | FulfillmentRequest | Offer, user, numeric request ID, net escrowed input, fulfilled net input, bump. |
 | Excluded-supply mappings | ManagedTokenSupplyExclusions | Managed mint, up to 20 token-account addresses, active count, cached excluded amount with update time and slot, bump. EVM reads balances live; Solana caches them (see [Supply exclusions](MODULAR_TAKE_OFFER.md#supply-exclusions)). |
 | MarketStats | Existing `state::MarketStats` account, selected per mint by `ManagedTokenConfig::market_stats` | APY, circulating supply, NAV, NAV adjustment, TVL, timestamp, slot, bump. |
 
@@ -131,7 +131,6 @@ exists when its pair-state account exists. Neither is implied by zero-filled dat
 ## Account identities
 
 Creation instructions use these identities from `model::seeds`.
-Fulfillment requests and supply exclusions remain model-only identities.
 Each PDA starts directly with its domain seed; there is no shared prefix.
 The concatenated seed layouts are disjoint from legacy layouts and one another,
 including when variable seed bytes are arbitrary. Legacy derivations are unchanged.
@@ -201,7 +200,7 @@ repeat creation; shared accounts are not implicitly initialized or overwritten b
 | `switch_onyc_buffer_to_per_mint` | Boss-only, one-way: accrues the ONyc legacy singleton BUFFER up to now, has the initialized per-mint BUFFER take over its settings and watermark from the current supply, and makes it the only active ONyc BUFFER. |
 | `burn_managed_token_for_nav_increase` | Boss-only burn of per-mint BUFFER reserve tokens that keeps the canonical NAV after removing an asset adjustment; accrues first and refreshes market stats. |
 | `refresh_managed_token_market_stats` | Permissionless recomputation of the selected MarketStats (and the ONyc legacy singleton) from current supply and the canonical USD Pricer, between trades. |
-| `set_managed_token_supply_exclusions` | Boss-only replacement of the mint's excluded token accounts (≤ 20, unique), creating `["supply_exclusions", mint]` on first use and caching their summed balance; ONyc also writes the legacy cache. |
+| `set_managed_token_supply_exclusions` | Boss-only replacement of the mint's excluded token accounts (≤ 20, unique), creating `["supply_exclusions", mint]` on first use and caching their summed balance. For ONyc, this becomes the list for both execution paths immediately and the amount is mirrored to the legacy cache. |
 | `refresh_managed_token_supply_exclusions` | Permissionless re-sum of the stored excluded token accounts, supplied exactly in stored order; ONyc also writes the legacy cache. |
 | `set_managed_token_mint_limits` | Boss-only per-mint `max_supply` / `max_mint_amount` for program mints; zero disables a limit and a nonzero max supply must cover current supply. They bind every modular mint, ONyc included; the global `State` limits bind only legacy ONyc instructions. |
 | `enable_managed_token_mint_multisig` / `disable_managed_token_mint_multisig` | Boss-only switch of modular minting between the program PDA and a 1-of-N SPL multisig that includes it; see [MODULAR_TAKE_OFFER.md](MODULAR_TAKE_OFFER.md#minting-authority). |
@@ -281,9 +280,9 @@ choices; changing the reference does not change the offer ID.
 An offer has two independent modes. `access` decides who may trade:
 `Permissioned` users with an approver-signed approval, or `Permissionless` anyone.
 `execution` decides how: `Instant` in `take_offer`, or `Worker` through escrowed
-fulfillment requests that the worker fills. Execution changes only how a trade
-settles: a fill uses the offer's quoter, fee, direction and custody exactly as
-`take_offer` would. EVM's single `OfferFlow` enum maps to (Permissioned, Instant),
+fulfillment requests that the worker fills. Worker requests pay the configured
+fee at creation. A fill uses the offer's current quoter, direction and custody
+on the net escrow input. EVM's single `OfferFlow` enum maps to (Permissioned, Instant),
 (Permissionless, Instant) and (Permissioned, Worker, NAV sells only); Solana lifts
 the Worker restriction. Neither mode restricts the quoter: any offer may select
 `Nav` or a pair-matching `PropAmm`, and offers of different modes can share one
@@ -368,9 +367,10 @@ the EVM ManagedToken supply-change callback. Issuance limits therefore live in
 ManagedTokenConfig and constrain program-controlled paths only.
 
 Worker requests refer directly to their worker OfferConfig; no separate redemption
-offer exists in the target model. Each request escrows gross input in its own ATA,
-supports partial fulfillment, and resolves current price and fees at each fill.
-Its `u64` ID matches EVM; legacy UUID request IDs remain unchanged. The user pays
+offer exists in the target model. Each request charges the configured input fee,
+including its minimum, at creation and escrows net input in its own ATA. Partial
+fills use the current price. Cancellation returns the remainder of the escrow
+and the fee stays in the Fee vault. Its `u64` ID matches EVM; legacy UUID request IDs remain unchanged. The user pays
 the request and escrow rent and gets it back when the request closes (fully filled
 or cancelled). See MODULAR_TAKE_OFFER.md, "Worker fulfillment requests".
 
@@ -379,8 +379,9 @@ configured managed mint, rather than the legacy owner-to-ATA convention. All
 managed-token balances, including BUFFER reserves, count as circulating unless
 explicitly excluded. Modular reporting reuses the existing MarketStats account
 layout: `ManagedTokenConfig::market_stats` selects one account per mint (unset
-disables reporting). ONyc refreshes subtract the existing cached excluded balance;
-other mints report full supply until an exclusion cache exists for them.
+disables reporting). ONyc's per-mint exclusion cache is required by modular paths
+and mirrored to the legacy cache. Other mints report full supply until an
+exclusion cache exists for them.
 
 Amounts and supply use SPL-native `u64`; aggregate Prop AMM volume and TVL use
 `u128`. Price uses scale 9; APR/APY use scale 6. TVL is circulating supply ×
@@ -394,8 +395,13 @@ in EVM. NAV execution reuses existing checked pricing, conversion, and BUFFER ma
 
 ## Backward compatibility boundary
 
-Legacy account layouts, discriminators, PDA seeds, instruction data, account
-ordering, program IDs, vault authorities, and token accounts remain unchanged.
+Legacy account layouts, discriminators, PDA seeds, instruction data, program IDs,
+vault authorities, and token accounts remain unchanged. `mint_to` appends new
+fixed accounts followed by the configured excluded token accounts in order.
+`update_circulating_supply_excluded_balance` adds the canonical read-only
+`["supply_exclusions", onyc_mint]` PDA immediately after `system_program` and
+before the remaining ATAs. Once ONyc's per-mint list is set, use
+`refresh_managed_token_supply_exclusions` instead.
 No modular configuration accounts have been created yet; the layouts above define
 their initial representation. There is no modular-account migration requirement.
 New modular clients use the generated IDL/types; account sizes are in the table above.
@@ -416,4 +422,5 @@ to the vault selected by the offer; old redemption liquidity is not automaticall
 included. Modular Prop AMM state is independent of the legacy pressure tracker.
 Permissionless NAV uses the existing intermediary PDA and its mint-specific ATAs.
 Modular Prop AMM, buy-side refill, per-mint BUFFER settlement and worker
-fulfillment requests are implemented. CLI changes remain deferred.
+fulfillment requests are implemented. The CLI's `state update-excluded-balance`
+selects the instruction from ONyc's active exclusion configuration.

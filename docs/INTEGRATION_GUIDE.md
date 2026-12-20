@@ -89,9 +89,18 @@ APY uses `(1 + APR / 365)^365 - 1`. For the first vector, NAV adjustment is its 
 
 Fetching the account does not recompute prices or supply. Time, mint supply, main-offer configuration, or excluded balances can change while the stored snapshot remains unchanged. Consumers should check `lastUpdatedAt` and `lastUpdatedSlot` against their own freshness requirements and refresh when needed. The PDA does not store the source offer address; refresh after changing `state.main_offer` before publishing metrics for the new offer.
 
-Supply and TVL use `["circ_supply_excl_balance"]`. If excluded ONyc ATA balances or the configured owner list changed, call `update_circulating_supply_excluded_balance` with the configured owners' ATAs in order **before** `refresh_market_stats`. Both instructions can be included in one transaction. Refreshing market stats alone does not refresh that balance cache, and its timestamp does not certify the exclusion cache's freshness. An uninitialized excluded-balance PDA is treated as zero. Once ONyc's per-mint `["supply_exclusions", mint]` list is set, `refresh_managed_token_supply_exclusions` writes this cache with the same amount; see [Supply exclusions](MODULAR_TAKE_OFFER.md#supply-exclusions).
+Supply and TVL use `["circ_supply_excl_balance"]`. Refresh the excluded balance **before** refreshing market stats if excluded balances or the active legacy owner list have changed. Both instructions can be included in one transaction. The stats timestamp tracks the snapshot refresh, and the exclusion cache has its own timestamp. An uninitialized legacy excluded-balance PDA is treated as zero.
 
-This is the canonical ONyc snapshot. It does not reproduce legacy pair-specific views, automatic subtraction of the offer-vault ATA, or getter-event metadata such as the next price-change timestamp. Configure excluded owners explicitly; read the offer's vectors separately when per-offer pricing details are needed. Use the execution or quote instructions for trading.
+- Before ONyc's per-mint list is set, call `update_circulating_supply_excluded_balance` with read-only `["supply_exclusions", onyc_mint]` immediately after `system_program`, followed by the configured owners' ATAs in order.
+- Once ONyc's per-mint list is set, call `refresh_managed_token_supply_exclusions` with the stored token accounts in order and the legacy cache as `legacy_excluded_balance`. This writes both caches even before the BUFFER switch. The legacy exclusion refresh is rejected from this point. [Supply exclusions](MODULAR_TAKE_OFFER.md#supply-exclusions)
+
+Direct `mint_to` callers must append the same active list of token accounts as
+read-only remaining accounts, in order. The mint re-sums those balances after
+the boss mint and any BUFFER accrual, then refreshes market stats using the
+new balance. Rebuild saved mint transactions if the active account list changes.
+[`mint_to` account requirements](MODULAR_TAKE_OFFER.md#supply-exclusions)
+
+This is the canonical ONyc snapshot. It does not reproduce legacy pair-specific views, automatic subtraction of the offer-vault ATA, or getter-event metadata such as the next price-change timestamp. Configure supply exclusions explicitly and read the offer's vectors separately when per-offer pricing details are needed. Use the execution or quote instructions for trading.
 
 ### Refresh the snapshot
 
