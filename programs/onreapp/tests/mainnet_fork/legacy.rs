@@ -111,14 +111,13 @@ pub fn settle(worker: &Pubkey) -> Vec<Instruction> {
     vec![build_settle_buffer_ix(worker, &main_offer(), &ONYC)]
 }
 
-pub fn mint_to(boss: &Pubkey, amount: u64) -> Vec<Instruction> {
-    vec![build_mint_to_ix_for_offer(
-        boss,
-        &ONYC,
-        amount,
-        &TOKEN_PROGRAM_ID,
-        &main_offer(),
-    )]
+pub const DEPLOYED_MINT_TO_ACCOUNT_COUNT: usize = 15;
+
+pub fn mint_to(fork: &Fork, boss: &Pubkey, amount: u64) -> Vec<Instruction> {
+    let mut instruction =
+        build_mint_to_ix_for_offer(boss, &ONYC, amount, &TOKEN_PROGRAM_ID, &main_offer());
+    modular::append_mint_exclusion_accounts(fork, &mut instruction);
+    vec![instruction]
 }
 
 pub fn refresh(signer: &Pubkey) -> Vec<Instruction> {

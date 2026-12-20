@@ -150,10 +150,10 @@ pub fn hand_over(fork: &mut Fork) {
 /// lookup `table`, every account that is neither a signer nor a program is named by
 /// its one-byte index in the table instead of its 32-byte address. Panics if an
 /// instruction needs another signature, because a vault transaction cannot give one.
-pub fn vault_message(
+fn vault_message(
     instructions: &[Instruction],
     table: Option<&AddressLookupTableAccount>,
-) -> (Vec<u8>, Vec<AccountMeta>) {
+) -> (Vec<u8>, Vec<AccountMeta>, usize) {
     let tables: Vec<AddressLookupTableAccount> = table.cloned().into_iter().collect();
     let message = v0::Message::try_compile(
         &boss_vault(),
@@ -229,7 +229,8 @@ pub fn vault_message(
                 .map(|i| AccountMeta::new_readonly(address(i), false)),
         );
     }
-    (bytes, metas)
+    let accounts = metas.len() - message.address_table_lookups.len();
+    (bytes, metas, accounts)
 }
 
 fn squads_instruction(name: &str, arguments: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
@@ -242,15 +243,19 @@ fn squads_instruction(name: &str, arguments: &[u8], accounts: Vec<AccountMeta>) 
     }
 }
 
-/// Size of a legacy transaction, with the priority-fee instructions wallets add.
-fn legacy_size(instructions: &[Instruction], payer: &Pubkey) -> usize {
+fn with_compute_budget(instructions: &[Instruction]) -> Vec<Instruction> {
     use solana_compute_budget_interface::ComputeBudgetInstruction;
     let mut all = vec![
-        ComputeBudgetInstruction::set_compute_unit_limit(1_400_000),
+        ComputeBudgetInstruction::set_compute_unit_limit(400_000),
         ComputeBudgetInstruction::set_compute_unit_price(1),
     ];
     all.extend_from_slice(instructions);
-    let message = Message::new(&all, Some(payer));
+    all
+}
+
+/// Size of a legacy transaction, with the priority-fee instructions wallets add.
+fn legacy_size(instructions: &[Instruction], payer: &Pubkey) -> usize {
+    let message = Message::new(&with_compute_budget(instructions), Some(payer));
     1 + 64 * message.header.num_required_signatures as usize + message.serialize().len()
 }
 
@@ -267,7 +272,8 @@ pub struct Proposal {
     pub create_bundled: usize,
     /// Bytes of the execution as a legacy transaction.
     pub execute: usize,
-    /// Bytes of the execution with every account in a lookup table.
+    /// Bytes of the execution with the vault message's lookup table, or an
+    /// execution-only lookup table if the vault message uses none.
     pub execute_with_table: usize,
     pub compute_units: u64,
     /// SOL the vault paid, in lamports: rent of the accounts the call created.
@@ -282,6 +288,10 @@ impl Proposal {
     pub fn fits(&self) -> bool {
         self.create <= PACKET && self.execute <= PACKET
     }
+
+    pub fn fits_with_table(&self) -> bool {
+        self.create_bundled <= PACKET && self.execute_with_table <= PACKET
+    }
 }
 
 /// Sends `instructions` as one vault transaction: create, propose, approve, execute.
@@ -293,32 +303,14 @@ pub fn propose_and_execute(
     propose_and_execute_with(fork, member, instructions, false)
 }
 
-/// Like `propose_and_execute`; with `use_table`, the vault transaction itself names
-/// its accounts through an address lookup table.
-pub fn propose_and_execute_with(
-    fork: &mut Fork,
-    member: &Keypair,
+fn proposal_instructions(
     instructions: &[Instruction],
-    use_table: bool,
-) -> Proposal {
-    let who = member.pubkey();
-    let multisig = fork.svm.get_account(&MULTISIG).unwrap();
-    let index = 1 + u64::from_le_bytes(
-        multisig.data[TRANSACTION_INDEX..TRANSACTION_INDEX + 8]
-            .try_into()
-            .unwrap(),
-    );
+    table: Option<&AddressLookupTableAccount>,
+    who: Pubkey,
+    index: u64,
+) -> ([Instruction; 3], Instruction, usize, usize) {
     let (transaction, proposal) = (transaction_address(index), proposal_address(index));
-    let table = use_table.then(|| {
-        let addresses: std::collections::BTreeSet<Pubkey> = instructions
-            .iter()
-            .flat_map(|instruction| &instruction.accounts)
-            .filter(|meta| !meta.is_signer)
-            .map(|meta| meta.pubkey)
-            .collect();
-        fork.lookup_table(addresses.into_iter().collect())
-    });
-    let (message, message_accounts) = vault_message(instructions, table.as_ref());
+    let (message, message_accounts, accounts) = vault_message(instructions, table);
 
     // vault_index 0, no ephemeral signers, the message, no memo.
     let mut arguments = vec![0, 0];
@@ -365,16 +357,68 @@ pub fn propose_and_execute_with(
         AccountMeta::new_readonly(transaction, false),
         AccountMeta::new_readonly(who, true),
     ];
-    execute_accounts.extend(message_accounts.iter().cloned());
+    execute_accounts.extend(message_accounts);
     let execute = squads_instruction("vault_transaction_execute", &[], execute_accounts);
 
+    ([create, propose, approve], execute, accounts, message.len())
+}
+
+/// Create, bundled create and approval, and execute sizes with no lookup table.
+pub fn legacy_proposal_sizes(instructions: &[Instruction], who: Pubkey) -> [usize; 3] {
+    let (bundle, execute, _, _) = proposal_instructions(instructions, None, who, 1);
+    [
+        legacy_size(&bundle[..1], &who),
+        legacy_size(&bundle, &who),
+        legacy_size(&[execute], &who),
+    ]
+}
+
+/// With `use_table`, bundle creation and approval and execute using the same
+/// lookup table as the vault message. Enforce the packet limit on both sends.
+pub fn propose_and_execute_with(
+    fork: &mut Fork,
+    member: &Keypair,
+    instructions: &[Instruction],
+    use_table: bool,
+) -> Proposal {
+    let who = member.pubkey();
+    let multisig = fork.svm.get_account(&MULTISIG).unwrap();
+    let index = 1 + u64::from_le_bytes(
+        multisig.data[TRANSACTION_INDEX..TRANSACTION_INDEX + 8]
+            .try_into()
+            .unwrap(),
+    );
+    let table = use_table.then(|| {
+        let addresses: std::collections::BTreeSet<Pubkey> = instructions
+            .iter()
+            .flat_map(|instruction| &instruction.accounts)
+            .filter(|meta| !meta.is_signer)
+            .map(|meta| meta.pubkey)
+            .collect();
+        fork.lookup_table(addresses.into_iter().collect())
+    });
+    let (bundle, execute, accounts, message) =
+        proposal_instructions(instructions, table.as_ref(), who, index);
+    let exec_v0 = table.map(|table| {
+        let message = v0::Message::try_compile(
+            &who,
+            &with_compute_budget(std::slice::from_ref(&execute)),
+            &[table],
+            fork.svm.latest_blockhash(),
+        )
+        .unwrap();
+        message
+    });
     let mut result = Proposal {
-        accounts: message_accounts.len(),
-        message: message.len(),
-        create: legacy_size(&[create.clone()], &who),
-        create_bundled: legacy_size(&[create.clone(), propose.clone(), approve.clone()], &who),
-        execute: legacy_size(&[execute.clone()], &who),
-        execute_with_table: fork.v0_size(&[execute.clone()], &[member]),
+        accounts,
+        message,
+        create: legacy_size(&bundle[..1], &who),
+        create_bundled: legacy_size(&bundle, &who),
+        execute: legacy_size(std::slice::from_ref(&execute), &who),
+        execute_with_table: match &exec_v0 {
+            Some(_) => 0,
+            None => fork.v0_size(std::slice::from_ref(&execute), &[member]),
+        },
         compute_units: 0,
         vault_paid: 0,
         outcome: Outcome {
@@ -383,19 +427,48 @@ pub fn propose_and_execute_with(
         },
         logs: Vec::new(),
     };
-    for step in [vec![create], vec![propose, approve]] {
-        let outcome = fork.send_v0(&step, &[member]);
-        assert!(
-            outcome.ok(),
-            "Squads rejected the proposal: {:?}\n{}",
-            outcome.error,
-            fork.last_logs.join("\n")
-        );
-    }
     let before = fork.svm.get_balance(&boss_vault()).unwrap_or(0);
-    result.outcome = fork.send_v0(&[execute], &[member]);
-    result.compute_units = fork.last_compute_units;
-    result.logs = fork.last_logs.clone();
+    if let Some(mut message) = exec_v0 {
+        assert!(result.create_bundled <= PACKET, "{result:?}");
+        let creation = Transaction::new_signed_with_payer(
+            &with_compute_budget(&bundle),
+            Some(&who),
+            &[member],
+            fork.svm.latest_blockhash(),
+        );
+        fork.svm.send_transaction(creation).unwrap_or_else(|error| {
+            panic!(
+                "Squads rejected the bundled proposal: {:?}\n{}",
+                error.err,
+                error.meta.logs.join("\n")
+            )
+        });
+        advance_slot(&mut fork.svm);
+        message.recent_blockhash = fork.svm.latest_blockhash();
+        let execute =
+            VersionedTransaction::try_new(VersionedMessage::V0(message), &[member]).unwrap();
+        result.execute_with_table =
+            1 + 64 * execute.signatures.len() + execute.message.serialize().len();
+        assert!(result.execute_with_table <= PACKET, "{result:?}");
+        let executed = fork.svm.send_transaction(execute);
+        advance_slot(&mut fork.svm);
+        let meta = match &executed {
+            Ok(meta) => meta,
+            Err(error) => &error.meta,
+        };
+        result.logs = meta.logs.clone();
+        result.compute_units = meta.compute_units_consumed;
+        result.outcome = outcome(executed, &mut fork.last_compute_units);
+    } else {
+        // LiteSVM can execute oversized packets. Keep this route to measure the
+        // practical limits of plain proposals independently of program success.
+        for step in [&bundle[..1], &bundle[1..]] {
+            fork.must_v0(step, &[member]);
+        }
+        result.outcome = fork.send_v0(&[execute], &[member]);
+        result.logs = fork.last_logs.clone();
+        result.compute_units = fork.last_compute_units;
+    }
     result.vault_paid = before.saturating_sub(fork.svm.get_balance(&boss_vault()).unwrap_or(0));
     result
 }

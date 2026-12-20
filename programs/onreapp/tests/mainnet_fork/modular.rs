@@ -976,7 +976,7 @@ pub fn mint_to_full(
         (performance, true),
         (selected_stats(fork), true),
         (exclusions(&ONYC), true),
-        (PROGRAM_ID, false), // Legacy owner list is unused after the switch.
+        (find_circulating_supply_excluded_accounts_pda().0, false),
     ];
     let from = instruction.accounts.len() - trailing.len();
     for (meta, (address, writable)) in instruction.accounts[from..].iter_mut().zip(trailing) {
@@ -986,6 +986,7 @@ pub fn mint_to_full(
             AccountMeta::new_readonly(address, false)
         };
     }
+    append_mint_exclusion_accounts(fork, &mut instruction);
     instruction
 }
 
@@ -1247,6 +1248,26 @@ pub fn legacy_excluded_token_accounts(fork: &Fork) -> Vec<Pubkey> {
         .filter(|owner| **owner != Pubkey::default())
         .map(|owner| ata(owner, &ONYC))
         .collect()
+}
+
+pub(super) fn append_mint_exclusion_accounts(fork: &Fork, instruction: &mut Instruction) {
+    let per_mint = exclusions(&ONYC);
+    let excluded = if fork.exists(&per_mint) {
+        // The last fixed meta is the optional legacy owner list.
+        *instruction.accounts.last_mut().unwrap() = AccountMeta::new_readonly(PROGRAM_ID, false);
+        fork.read::<ManagedTokenSupplyExclusions>(&per_mint)
+            .active()
+            .to_vec()
+    } else if fork.exists(&find_circulating_supply_excluded_accounts_pda().0) {
+        legacy_excluded_token_accounts(fork)
+    } else {
+        Vec::new()
+    };
+    instruction.accounts.extend(
+        excluded
+            .into_iter()
+            .map(|address| AccountMeta::new_readonly(address, false)),
+    );
 }
 
 /// Step 2: the upgrade.

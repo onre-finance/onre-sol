@@ -8,12 +8,17 @@ mod common;
 #[path = "mainnet_fork/mod.rs"]
 mod fork;
 
+use anchor_lang::{__private::base64, Discriminator};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use common::*;
 use fork::modular::*;
 use fork::*;
-use onreapp::instructions::{BufferState, PropAmmPairState};
+use onreapp::instructions::{
+    BufferState, CirculatingSupplyExcludedBalanceUpdatedEvent,
+    ManagedTokenSupplyExclusionsUpdatedEvent, PropAmmPairState,
+};
 use onreapp::model::*;
-use onreapp::state::MarketStats;
+use onreapp::state::{CirculatingSupplyExcludedBalance, MarketStats};
 use onreapp::OnreError;
 use solana_sdk::{instruction::Instruction, pubkey::Pubkey, signature::Keypair, signer::Signer};
 
@@ -169,11 +174,13 @@ fn step_1_mint_to_with_the_new_account_list_works_before_and_after_the_upgrade()
     let mut world = World::at(Stage::Mainnet);
     let boss = world.boss();
     let old_list = |fork: &Fork| {
-        let mut instruction = mint_to(&fork.boss.pubkey(), 5_000_000_000).remove(0);
-        instruction.accounts.truncate(15);
+        let mut instruction = mint_to(fork, &fork.boss.pubkey(), 5_000_000_000).remove(0);
+        instruction
+            .accounts
+            .truncate(DEPLOYED_MINT_TO_ACCOUNT_COUNT);
         instruction
     };
-    let new_list = |fork: &Fork| mint_to(&fork.boss.pubkey(), 5_000_000_000).remove(0);
+    let new_list = |fork: &Fork| mint_to(fork, &fork.boss.pubkey(), 5_000_000_000).remove(0);
 
     let with_old = effect(&world, &boss, |w| {
         let instruction = old_list(&w.fork);
@@ -257,7 +264,8 @@ fn legacy_activity(world: &mut World, user: &Keypair, round: u64) -> Vec<Outcome
         user,
     );
     run(world, settle(&worker.pubkey()), &worker);
-    run(world, mint_to(&boss.pubkey(), 7_000_000_000 + round), &boss);
+    let instruction = mint_to(&world.fork, &boss.pubkey(), 7_000_000_000 + round);
+    run(world, instruction, &boss);
     run(world, refresh(&who), user);
     outcomes
 }
@@ -283,11 +291,23 @@ fn assert_same_outcomes(a: &[Outcome], b: &[Outcome], what: &str) {
     }
 }
 
+fn remove_exclusion_refresh_event(outcomes: &mut [Outcome], discriminator: &[u8]) {
+    let mut count = 0;
+    for outcome in outcomes {
+        outcome.events.retain(|event| {
+            let refresh = STANDARD.decode(event).unwrap().starts_with(discriminator);
+            count += usize::from(refresh);
+            !refresh
+        });
+    }
+    assert_eq!(count, 1, "mint_to must report one exclusion refresh");
+}
+
 #[test]
 fn steps_3_to_11_change_nothing_for_legacy_users() {
     // The same legacy activity on a fork that was only upgraded and on one that
-    // went through every preparation step gives the same outcomes and events, and
-    // leaves every mainnet account and the user's balances byte for byte the same.
+    // went through every preparation step gives the same trading events, balances
+    // and account bytes. The mint refresh event identifies its exclusion source.
     let mut plain = accruing(Stage::Upgraded);
     let mut prepared = accruing(Stage::SideBySide);
     let users = [&mut plain, &mut prepared].map(|world| world.trader(USER, FUNDS));
@@ -319,11 +339,28 @@ fn steps_3_to_11_change_nothing_for_legacy_users() {
     };
     same_state(&plain, &prepared, "after the preparation");
     for round in 0..4 {
-        let a = legacy_activity(&mut plain, &users[0], round);
-        let b = legacy_activity(&mut prepared, &users[1], round);
+        let mut a = legacy_activity(&mut plain, &users[0], round);
+        let mut b = legacy_activity(&mut prepared, &users[1], round);
+        remove_exclusion_refresh_event(
+            &mut a,
+            CirculatingSupplyExcludedBalanceUpdatedEvent::DISCRIMINATOR,
+        );
+        remove_exclusion_refresh_event(
+            &mut b,
+            ManagedTokenSupplyExclusionsUpdatedEvent::DISCRIMINATOR,
+        );
         assert_same_outcomes(&a, &b, &format!("round {round}"));
         assert!(a.iter().all(Outcome::ok), "round {round}: {a:?}");
         same_state(&plain, &prepared, &format!("round {round}"));
+        let legacy_pda = find_circulating_supply_excluded_balance_pda().0;
+        let legacy: CirculatingSupplyExcludedBalance = plain.fork.read(&legacy_pda);
+        let mirror: CirculatingSupplyExcludedBalance = prepared.fork.read(&legacy_pda);
+        let per_mint: ManagedTokenSupplyExclusions = prepared.fork.read(&exclusions(&ONYC));
+        assert_eq!(legacy.last_updated_slot, mirror.last_updated_slot);
+        assert_eq!(legacy.last_updated_at, mirror.last_updated_at);
+        assert_eq!(mirror.amount, per_mint.excluded_amount);
+        assert_eq!(mirror.last_updated_slot, per_mint.last_updated_slot);
+        assert_eq!(mirror.last_updated_at, per_mint.last_updated_at);
     }
 }
 
@@ -840,9 +877,10 @@ fn every_trade_leaves_the_market_stats_as_a_refresh_would() {
         check(&mut world, what);
     }
     let boss = world.boss();
-    world
-        .fork
-        .must(&mint_to(&boss.pubkey(), 3_000_000_000), &[&boss]);
+    world.fork.must(
+        &mint_to(&world.fork, &boss.pubkey(), 3_000_000_000),
+        &[&boss],
+    );
     check(&mut world, "mint_to");
     world.fork.must(&settle(&worker.pubkey()), &[&worker]);
     check(&mut world, "settle_buffer");
@@ -861,6 +899,26 @@ fn step_6_exclusions_changed_through_the_modular_instruction_reach_both_systems(
     let mut accounts = legacy_excluded_token_accounts(&world.fork);
     accounts.push(ata(&who, &ONYC));
     world.boss_each(vec![set_exclusions(&boss, &accounts)]);
+    let legacy_pda = find_circulating_supply_excluded_balance_pda().0;
+    let excluded_before: CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+    let overwrite = build_update_circulating_supply_excluded_balance_ix(
+        &who,
+        &ONYC,
+        &legacy_excluded_token_accounts(&world.fork),
+        &TOKEN_PROGRAM_ID,
+    );
+    let outcome = world.fork.send_v0(&[overwrite], &[&user]);
+    assert!(
+        outcome.is(OnreError::LegacySupplyExclusionsRetired),
+        "{outcome:?}"
+    );
+    let after_overwrite: CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+    assert_eq!(after_overwrite.amount, excluded_before.amount);
+    assert_eq!(
+        after_overwrite.last_updated_slot,
+        excluded_before.last_updated_slot
+    );
+
     let held = world.fork.balance(&who, &ONYC);
     for modular in [false, true] {
         let mut copy = world.copy();
@@ -884,68 +942,233 @@ fn step_6_exclusions_changed_through_the_modular_instruction_reach_both_systems(
     let instruction = refresh_exclusions(&who, &accounts);
     world.fork.must_v0(&[instruction], &[&user]);
     world.fork.must(&refresh(&who), &[&user]);
-    let expected = world.fork.supply(&ONYC)
-        - accounts
-            .iter()
-            .map(|a| world.fork.token_amount(a))
-            .sum::<u64>();
-    assert_eq!(stats(&world.fork).circulating_supply, expected);
+    let expected_excluded = accounts
+        .iter()
+        .map(|a| world.fork.token_amount(a))
+        .sum::<u64>();
+    let per_mint: ManagedTokenSupplyExclusions = world.fork.read(&exclusions(&ONYC));
+    let legacy: CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+    assert_eq!(per_mint.excluded_amount, expected_excluded);
+    assert_eq!(legacy.amount, expected_excluded);
+    assert!(per_mint.last_updated_slot > excluded_before.last_updated_slot);
+    assert_eq!(legacy.last_updated_slot, per_mint.last_updated_slot);
+    assert_eq!(
+        stats(&world.fork).circulating_supply,
+        world.fork.supply(&ONYC) - expected_excluded
+    );
+
+    world.boss_each(vec![set_exclusions(&boss, &[])]);
+    let signer = world.boss();
+    let instruction = mint_to(&world.fork, &boss, 1_000_000_000);
+    world.fork.must_v0(&instruction, &[&signer]);
+    assert_eq!(
+        world
+            .fork
+            .read::<CirculatingSupplyExcludedBalance>(&legacy_pda)
+            .amount,
+        0
+    );
+    assert_eq!(
+        stats(&world.fork).circulating_supply,
+        world.fork.supply(&ONYC)
+    );
+}
+
+fn assert_mint_exclusion_account_checks(
+    fork: &mut Fork,
+    boss: &Keypair,
+    instruction: &Instruction,
+    watched: &[Pubkey],
+) {
+    let last = instruction.accounts.len() - 1;
+    let mut missing = instruction.clone();
+    missing.accounts.pop();
+    let mut reordered = instruction.clone();
+    reordered.accounts.swap(last - 1, last);
+    let mut extra = instruction.clone();
+    extra.accounts.push(instruction.accounts[last].clone());
+
+    let before = fork.accounts(watched);
+    for (instruction, error) in [
+        (missing, OnreError::MissingExcludedTokenAccount),
+        (reordered, OnreError::InvalidExcludedTokenAccount),
+        (extra, OnreError::TooManyExcludedTokenAccounts),
+    ] {
+        let outcome = fork.send_v0(&[instruction], &[boss]);
+        assert!(outcome.is(error), "{outcome:?}");
+        assert_eq!(fork.accounts(watched), before);
+    }
 }
 
 #[test]
-fn mint_to_excluded_boss_preserves_circulating_supply_before_and_after_buffer_switch() {
+fn mint_to_refreshes_legacy_exclusions_before_they_are_migrated() {
+    let mut world = accruing(Stage::Upgraded);
+    let boss = world.boss();
+    let trader = world.trader(USER, FUNDS);
+    let who = trader.pubkey();
+    let reserve_owner = find_reserve_vault_authority_pda().0;
+    let [reserve, _, _] = legacy_buffer_tokens();
+    set_and_refresh_circulating_supply_exclusions(
+        &mut world.fork.svm,
+        &boss,
+        &ONYC,
+        &[who, reserve_owner],
+    );
+
+    world
+        .fork
+        .must(&buy_permissionless(&who, &USDC, 1_000_000_000), &[&trader]);
+    let legacy_pda = find_circulating_supply_excluded_balance_pda().0;
+    let before: CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+    assert!(excluded_balance(&world.fork) > before.amount);
+    world.fork.advance(86_400);
+    let reserve_before = world.fork.token_amount(&reserve);
+    let instruction = mint_to(&world.fork, &boss.pubkey(), 1_000_000_000).remove(0);
+    assert_mint_exclusion_account_checks(
+        &mut world.fork,
+        &boss,
+        &instruction,
+        &[ata(&boss.pubkey(), &ONYC), ata(&who, &ONYC)],
+    );
+    world.fork.must_v0(&[instruction], &[&boss]);
+
+    assert!(world.fork.token_amount(&reserve) > reserve_before);
+    assert_eq!(world.fork.balance(&boss.pubkey(), &ONYC), 1_000_000_000);
+    let after: CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+    assert_eq!(after.amount, excluded_balance(&world.fork));
+    assert!(after.last_updated_at > before.last_updated_at);
+    assert_eq!(after.last_updated_at, world.fork.now());
+    assert_eq!(after.last_updated_slot + 1, world.fork.slot());
+    assert_stats_hold(&world.fork, main_offer_price(&world.fork), "after mint");
+}
+
+#[test]
+fn mint_to_restores_the_exclusion_mirror_after_onyc_rotation() {
+    let mut world = World::at(Stage::SideBySide);
+    let boss = world.boss();
+    let who = boss.pubkey();
+    let trader = world.trader(USER, FUNDS);
+    let excluded = ata(&trader.pubkey(), &ONYC);
+    world.boss_each(vec![
+        set_exclusions(&who, &[]),
+        build_set_onyc_mint_ix(&who, &USDC),
+        set_exclusions(&who, &[excluded]),
+        build_set_onyc_mint_ix(&who, &ONYC),
+    ]);
+    let mirror = find_circulating_supply_excluded_balance_pda().0;
+    let cache: ManagedTokenSupplyExclusions = world.fork.read(&exclusions(&ONYC));
+    assert!(cache.excluded_amount > 0);
+    assert_eq!(
+        world
+            .fork
+            .read::<CirculatingSupplyExcludedBalance>(&mirror)
+            .amount,
+        0
+    );
+    let take = world.take(&offers::buy(&USDC), &trader.pubkey(), 1_000_000_000);
+    world.must_take(&trader, take);
+    let excluded_now = world.fork.token_amount(&excluded);
+    assert!(excluded_now > cache.excluded_amount);
+    world.fork.advance(60);
+
+    // The trade changed the excluded ATA. The mint must read its current balance.
+    for missing in [false, true] {
+        let mut copy = world.copy();
+        if missing {
+            copy.fork
+                .svm
+                .set_account(mirror, Default::default())
+                .unwrap();
+        }
+        let ix = mint_to(&copy.fork, &who, 1_000_000_000).remove(0);
+        copy.fork.must_v0(&[ix], &[&boss]);
+        let legacy: CirculatingSupplyExcludedBalance = copy.fork.read(&mirror);
+        let per_mint: ManagedTokenSupplyExclusions = copy.fork.read(&exclusions(&ONYC));
+        assert_eq!(legacy.amount, excluded_now);
+        assert_eq!(per_mint.excluded_amount, excluded_now);
+        assert_eq!(legacy.last_updated_at, copy.fork.now());
+        assert_eq!(legacy.last_updated_slot + 1, copy.fork.slot());
+        assert_eq!(per_mint.last_updated_at, legacy.last_updated_at);
+        assert_eq!(per_mint.last_updated_slot, legacy.last_updated_slot);
+        assert_eq!(
+            stats(&copy.fork).circulating_supply,
+            copy.fork.supply(&ONYC) - excluded_now
+        );
+    }
+}
+
+#[test]
+fn mint_to_uses_per_mint_exclusions_before_and_after_buffer_switch() {
     let amount = 1_000_000_000;
     for stage in [Stage::SideBySide, Stage::Switched] {
-        let mut world = World::at(stage);
+        let mut world = accruing(stage);
         let boss = world.boss();
         let who = boss.pubkey();
-        let mint = |world: &World| {
-            if stage == Stage::Switched {
-                mint_to_full(&world.fork, &who, amount, world.multisig)
-            } else {
-                mint_to(&who, amount).remove(0)
-            }
+        // Create the boss ATA before configuring it as an exclusion.
+        let instruction = if stage == Stage::SideBySide {
+            mint_to(&world.fork, &who, amount).remove(0)
+        } else {
+            mint_to_full(&world.fork, &who, amount, world.multisig)
         };
-        // Ensure the boss ATA exists before configuring it as an exclusion.
-        let instruction = mint(&world);
         world.fork.must_v0(&[instruction], &[&boss]);
         let boss_ata = ata(&who, &ONYC);
-        world.boss_each(vec![set_exclusions(&who, &[boss_ata])]);
+        let [reserve, _, _] = if stage == Stage::SideBySide {
+            legacy_buffer_tokens()
+        } else {
+            buffer_tokens(&ONYC)
+        };
+        world.boss_each(vec![
+            build_set_circulating_supply_excluded_accounts_ix(&who, &[]),
+            set_exclusions(&who, &[boss_ata, reserve]),
+        ]);
 
-        let before: ManagedTokenSupplyExclusions = world.fork.read(&exclusions(&ONYC));
-        if stage == Stage::SideBySide {
-            // Legacy refresh observes holdings absent from the modular cache.
-            let trader = world.trader(USER, FUNDS);
-            set_and_refresh_circulating_supply_exclusions(
-                &mut world.fork.svm,
-                &boss,
-                &ONYC,
-                &[who, trader.pubkey()],
-            );
-        }
         let legacy_pda = find_circulating_supply_excluded_balance_pda().0;
-        let legacy_before: onreapp::state::CirculatingSupplyExcludedBalance =
-            world.fork.read(&legacy_pda);
-        if stage == Stage::SideBySide {
-            assert_ne!(before.excluded_amount, legacy_before.amount);
-        }
-        let circulating = world.fork.supply(&ONYC)
-            - if stage == Stage::SideBySide {
-                legacy_before.amount
-            } else {
-                before.excluded_amount
-            };
-        world.fork.advance(1);
-        let instruction = mint(&world);
+        let before: ManagedTokenSupplyExclusions = world.fork.read(&exclusions(&ONYC));
+        let legacy_before: CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+        let reserve_before = world.fork.token_amount(&reserve);
+        let boss_before = world.fork.token_amount(&boss_ata);
+        world.fork.advance(86_400);
+        // The full account list omits the legacy owners once per-mint exclusions are configured.
+        let instruction = mint_to_full(&world.fork, &who, amount, world.multisig);
+        let watched = [
+            boss_ata,
+            buffer(&ONYC),
+            exclusions(&ONYC),
+            buffer_tokens(&ONYC)[0],
+            buffer_tokens(&ONYC)[1],
+            buffer_tokens(&ONYC)[2],
+        ];
+        assert_mint_exclusion_account_checks(&mut world.fork, &boss, &instruction, &watched);
         world.fork.must_v0(&[instruction], &[&boss]);
 
+        let reserve_after = world.fork.token_amount(&reserve);
+        assert!(reserve_after > reserve_before, "{stage:?}: BUFFER accrual");
+        assert_eq!(world.fork.token_amount(&boss_ata), boss_before + amount);
+        let expected_excluded = boss_before + amount + reserve_after;
         let after: ManagedTokenSupplyExclusions = world.fork.read(&exclusions(&ONYC));
-        let legacy: onreapp::state::CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
-        assert_eq!(after.excluded_amount, before.excluded_amount + amount);
-        assert_eq!(after.last_updated_slot, before.last_updated_slot);
-        assert_eq!(legacy.amount, legacy_before.amount + amount);
-        assert_eq!(legacy.last_updated_slot, legacy_before.last_updated_slot);
-        assert_eq!(stats(&world.fork).circulating_supply, circulating);
+        let legacy: CirculatingSupplyExcludedBalance = world.fork.read(&legacy_pda);
+        assert_eq!(after.excluded_amount, expected_excluded);
+        assert!(after.last_updated_at > before.last_updated_at);
+        assert_eq!(after.last_updated_at, world.fork.now());
+        assert_eq!(after.last_updated_slot + 1, world.fork.slot());
+        assert_eq!(legacy.amount, expected_excluded);
+        assert!(legacy.last_updated_slot > legacy_before.last_updated_slot);
+        assert_eq!(legacy.last_updated_at, after.last_updated_at);
+        assert_eq!(legacy.last_updated_slot, after.last_updated_slot);
+
+        let stats = stats(&world.fork);
+        let circulating = world.fork.supply(&ONYC) - expected_excluded;
+        let price = if stage == Stage::SideBySide {
+            main_offer_price(&world.fork)
+        } else {
+            pricer_price(&world.fork)
+        };
+        assert_eq!(stats.nav, price);
+        assert_eq!(stats.circulating_supply, circulating);
+        assert_eq!(
+            stats.tvl as u128,
+            circulating as u128 * price as u128 / 1_000_000_000
+        );
     }
 }
 
@@ -1029,7 +1252,7 @@ fn legacy_probes(world: &World, user: &Keypair) -> Vec<(&'static str, bool)> {
         ("refresh_market_stats", probe(refresh(&who), user)),
         (
             "mint_to (legacy accounts only)",
-            probe(mint_to(&boss.pubkey(), 1_000_000_000), &boss),
+            probe(mint_to(&world.fork, &boss.pubkey(), 1_000_000_000), &boss),
         ),
     ]
 }
@@ -1221,7 +1444,10 @@ fn doing_the_switch_steps_separately_fails_as_the_checklist_warns() {
     )]);
     assert!(!deleted
         .fork
-        .send(&mint_to(&boss.pubkey(), 1_000_000_000), &[&boss])
+        .send(
+            &mint_to(&deleted.fork, &boss.pubkey(), 1_000_000_000),
+            &[&boss]
+        )
         .ok());
     assert!(!deleted
         .fork

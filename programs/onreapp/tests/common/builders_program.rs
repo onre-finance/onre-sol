@@ -1,4 +1,5 @@
 use super::*;
+use onreapp::instructions::supply_exclusions_address;
 
 pub fn build_initialize_ix(boss: &Pubkey, onyc_mint: &Pubkey) -> Instruction {
     let (state_pda, _) = find_state_pda();
@@ -382,6 +383,8 @@ pub fn build_mint_to_ix(
     build_mint_to_ix_for_offer(boss, onyc_mint, amount, token_program, &Pubkey::default())
 }
 
+/// Builds the fixed accounts. Append the active exclusion token accounts as
+/// readonly remaining accounts in configured order.
 pub fn build_mint_to_ix_for_offer(
     boss: &Pubkey,
     onyc_mint: &Pubkey,
@@ -393,8 +396,7 @@ pub fn build_mint_to_ix_for_offer(
     let (mint_authority_pda, _) = find_mint_authority_pda();
     let (market_stats_pda, _) = find_market_stats_pda();
     let (excluded_balance_pda, _) = find_circulating_supply_excluded_balance_pda();
-    let (supply_exclusions_pda, _) =
-        Pubkey::find_program_address(&[b"supply_exclusions", onyc_mint.as_ref()], &PROGRAM_ID);
+    let supply_exclusions_pda = supply_exclusions_address(&PROGRAM_ID, onyc_mint);
     let buffer_state_pda = find_buffer_state_pda().0;
     let boss_onyc_ata = derive_ata(boss, onyc_mint, token_program);
     let buffer_vault_onyc = derive_ata(
@@ -571,6 +573,7 @@ pub fn build_update_circulating_supply_excluded_balance_ix(
     let (state_pda, _) = find_state_pda();
     let (excluded_accounts_pda, _) = find_circulating_supply_excluded_accounts_pda();
     let (excluded_balance_pda, _) = find_circulating_supply_excluded_balance_pda();
+    let supply_exclusions_pda = supply_exclusions_address(&PROGRAM_ID, onyc_mint);
     let mut accounts = vec![
         AccountMeta::new_readonly(state_pda, false),
         AccountMeta::new_readonly(*onyc_mint, false),
@@ -579,6 +582,7 @@ pub fn build_update_circulating_supply_excluded_balance_ix(
         AccountMeta::new_readonly(*token_program, false),
         AccountMeta::new(*signer, true),
         AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+        AccountMeta::new_readonly(supply_exclusions_pda, false),
     ];
     accounts.extend(
         token_accounts

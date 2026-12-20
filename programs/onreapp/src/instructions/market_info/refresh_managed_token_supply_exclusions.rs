@@ -1,5 +1,5 @@
 //! Permissionless refresh of a managed token's cached excluded supply.
-use super::supply_exclusions::{record, sum_balances};
+use super::supply_exclusions::{record, refresh_amount};
 use crate::{
     constants::seeds::{CIRCULATING_SUPPLY_EXCLUDED_BALANCE, STATE},
     model::{seeds::SUPPLY_EXCLUSIONS, ManagedTokenSupplyExclusions},
@@ -45,25 +45,12 @@ pub struct RefreshManagedTokenSupplyExclusions<'info> {
 pub fn refresh_managed_token_supply_exclusions(
     ctx: Context<RefreshManagedTokenSupplyExclusions>,
 ) -> Result<()> {
-    let accounts = ctx.remaining_accounts;
     let a = ctx.accounts;
-    let stored = a.supply_exclusions.active();
-    require!(
-        accounts.len() <= stored.len(),
-        OnreError::TooManyExcludedTokenAccounts
-    );
-    require!(
-        accounts.len() == stored.len(),
-        OnreError::MissingExcludedTokenAccount
-    );
-    for (account, expected) in accounts.iter().zip(stored) {
-        require_keys_eq!(
-            account.key(),
-            *expected,
-            OnreError::InvalidExcludedTokenAccount
-        );
-    }
-    let excluded_amount = sum_balances(&a.managed_mint, accounts, true)?;
+    let excluded_amount = refresh_amount(
+        &a.managed_mint,
+        &a.supply_exclusions,
+        ctx.remaining_accounts,
+    )?;
     let legacy = a
         .legacy_excluded_balance
         .as_ref()

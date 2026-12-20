@@ -971,6 +971,8 @@ pub mod onreapp {
     /// Delegates to `mint_authority::mint_to` to mint ONyc tokens.
     /// Only the boss can call this instruction to mint ONyc tokens to their account.
     /// The program must have mint authority for the ONyc token.
+    /// Pass every configured excluded token account in order as read-only remaining
+    /// accounts. The exclusion cache is refreshed after minting, before market stats.
     /// Emits an `OnycTokensMintedEvent` upon success.
     ///
     /// # Arguments
@@ -1001,7 +1003,9 @@ pub mod onreapp {
         market_info::set_circulating_supply_excluded_accounts(ctx, owners)
     }
 
-    /// Refreshes the cached excluded ONyc balance from the configured owner ATAs.
+    /// Refreshes the cached excluded ONyc balance from the configured owner ATAs
+    /// until per-mint exclusions are configured. Afterward, use
+    /// `refresh_managed_token_supply_exclusions`.
     pub fn update_circulating_supply_excluded_balance(
         ctx: Context<UpdateCirculatingSupplyExcludedBalance>,
     ) -> Result<()> {

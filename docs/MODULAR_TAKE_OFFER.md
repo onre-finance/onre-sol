@@ -246,11 +246,11 @@ would accrue the same supply. Exactly one is active, selected by the one-way
   and ONyc's selected market stats from the canonical Pricer and per-mint supply
   exclusions. It therefore keeps working once the main offer has no vectors.
   Supply the writable `circulating_supply_excluded_balance` and
-  `supply_exclusions` PDAs in both modes. Before the switch, also supply
-  `legacy_excluded_accounts` and leave the eight per-mint BUFFER and stats
-  accounts unset. After the switch, pass `None` for `legacy_excluded_accounts`
-  and supply the per-mint BUFFER accounts. Include `mint_multisig` when configured
-  and `managed_market_stats` when ONyc selected an account other than the singleton.
+  `supply_exclusions` PDAs in both modes. Before the switch, leave the eight
+  per-mint BUFFER and stats accounts unset. After the switch, supply the per-mint
+  BUFFER accounts. Include `mint_multisig` when configured and
+  `managed_market_stats` when ONyc selected a per-mint account. In both modes,
+  append the active token accounts as described under [Supply exclusions](#supply-exclusions).
 
 ### Standalone settlement and policy
 
@@ -355,16 +355,30 @@ only the cached `excluded_amount`:
 
 Both emit `ManagedTokenSupplyExclusionsUpdatedEvent` and stamp the time and slot.
 There is no on-chain staleness bound: balances moved since the last set or refresh
-may require a refresh. ONyc's `mint_to` increments each cache by the amount it
-mints into excluded boss and BUFFER ATAs. Before the switch each cache follows
-its own list, so keep the lists aligned during dual operation. After the switch
-both caches follow the modular list. The time and slot continue to identify the
-last full refresh. `mint_to` can initialize the legacy cache if every configured
-excluded owner's canonical ATA is in the instruction's boss and BUFFER accounts.
-It then sums their full balances, including ATAs that received no mint. If any
-excluded ATA is absent from the instruction, run the permissionless
-`update_circulating_supply_excluded_balance` first. Operators refresh on a
-schedule, ideally in the same transaction as `refresh_managed_token_market_stats`.
+may require a refresh. Once set for ONyc, the per-mint list applies before and
+after the BUFFER switch.
+
+`mint_to` runs a full exclusion refresh after the boss mint and any BUFFER
+accrual, then refreshes market stats with the resulting balance. The refresh
+updates the active cache's amount, timestamp and slot, and mirrors the per-mint
+cache into the legacy cache when the per-mint list is configured. Append every
+excluded token account as a read-only, non-signer remaining account, in list
+order. Include it in the remaining accounts even if it is already a fixed
+account, such as a boss or BUFFER ATA. A closed excluded token account still
+appears in the list and contributes zero to the mint's refresh.
+
+- While the per-mint PDA is uninitialized, supply the canonical
+  `legacy_excluded_accounts` PDA and append the canonical ONyc ATAs of the
+  configured non-default owners in stored order, including off-curve owners.
+  An uninitialized legacy owner list has no ATAs to append.
+- After the per-mint PDA is initialized, pass `None` for
+  `legacy_excluded_accounts` and append the stored token accounts in order.
+  An empty per-mint list has no remaining accounts.
+
+Rebuild saved mint transactions after changing the active list or its order.
+For the standalone legacy refresh, supply the canonical read-only
+`["supply_exclusions", onyc_mint]` PDA immediately after `system_program`,
+followed by the configured owners' initialized ATAs in order.
 
 Market stats, the buy refill target and the Prop AMM hard wall, and
 `burn_managed_token_for_nav_increase` subtract the cached amount, capped at current
@@ -375,10 +389,80 @@ For ONyc, set and refresh also write the same amount into the legacy
 `["circ_supply_excl_balance"]` cache, supplied as `legacy_excluded_balance`
 (required for ONyc, created on first use), so legacy instructions and the legacy
 market stats singleton agree with modular paths. Modular paths read only the
-per-mint cache, and ONyc's must exist (`SupplyExclusionsRequired`) so that the
-legacy singleton is never written with unexcluded supply. The legacy owner-list
-instructions remain available and also write the legacy cache; if both are used,
-keep the two lists identical.
+per-mint cache, and ONyc's must exist (`SupplyExclusionsRequired`). Once the list
+is set, `update_circulating_supply_excluded_balance` rejects further legacy
+refreshes. Schedule `refresh_managed_token_supply_exclusions` and run it before
+the market-stats refresh, in the same transaction where possible. Use
+`refresh_market_stats` before the BUFFER switch and
+`refresh_managed_token_market_stats` afterwards. The legacy owner list can be
+maintained for rollback.
+
+### Build a Squads mint proposal with an address lookup table
+
+Use the official `@sqds/multisig` SDK in the proposal caller. This example
+assumes a [ScriptHelper](../scripts/utils/script-helper.ts) instance `helper`,
+the Squads account `multisigPda` and `vaultIndex`, the member public keys
+`creator` and `executor`, and `amount` in ONyc base units. Set `tableAddress`
+to an active table containing the mint's eligible accounts on the same cluster.
+[Squads SDK reference](https://docs.squads.so/main/development/reference/sdks)
+
+```ts
+import * as squads from "@sqds/multisig";
+import {
+    ComputeBudgetProgram, TransactionMessage, VersionedTransaction,
+    type AddressLookupTableAccount, type PublicKey, type TransactionInstruction,
+} from "@solana/web3.js";
+
+const { connection } = helper;
+const { value: table } = await connection.getAddressLookupTable(tableAddress);
+if (!table) throw new Error("Missing address lookup table");
+
+async function packet(
+    payerKey: PublicKey, instructions: TransactionInstruction[], tables: AddressLookupTableAccount[] = [],
+) {
+    const { blockhash: recentBlockhash } = await connection.getLatestBlockhash();
+    const message = new TransactionMessage({ payerKey, recentBlockhash, instructions });
+    const tx = new VersionedTransaction(message.compileToV0Message(tables));
+    if (tx.serialize().length > 1232) throw new Error("Squads transaction exceeds 1,232 bytes");
+    return tx;
+}
+
+const [vault] = squads.getVaultPda({ multisigPda, index: vaultIndex });
+const mint = await helper.buildMintToIx({ amount });
+if (!mint.keys.some(({ pubkey, isSigner }) => isSigner && pubkey.equals(vault))) {
+    throw new Error("Squads vault is not the ONyc boss");
+}
+const multisig = await squads.accounts.Multisig.fromAccountAddress(connection, multisigPda);
+const transactionIndex = BigInt(multisig.transactionIndex.toString()) + 1n;
+const { blockhash: recentBlockhash } = await connection.getLatestBlockhash();
+const create = squads.instructions.vaultTransactionCreate({
+    multisigPda, transactionIndex, creator, vaultIndex, ephemeralSigners: 0,
+    transactionMessage: new TransactionMessage({ payerKey: vault, recentBlockhash, instructions: [mint] }),
+    addressLookupTableAccounts: [table],
+});
+const propose = squads.instructions.proposalCreate({ multisigPda, transactionIndex, creator });
+const proposalTx = await packet(creator, [create, propose]);
+
+// Submit proposalTx with the creator's signature. Collect approvals and wait for any time lock.
+
+const { instruction, lookupTableAccounts } = await squads.instructions.vaultTransactionExecute({
+    connection, multisigPda, transactionIndex, member: executor,
+});
+const executeTx = await packet(executor, [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
+    instruction,
+], lookupTableAccounts);
+// Submit executeTx with the executor's signature.
+```
+
+Voting members can sign separate transactions built with
+`squads.instructions.proposalApprove({ multisigPda, transactionIndex, member })`.
+Use the saved proposal index when approving or executing. The SDK returns
+the table referenced by the vault message for the outer v0 execution.
+With 20 additional excluded ATAs, the example's largest serialized proposal
+and execution packets measured 557 and 538 bytes offline with
+`@sqds/multisig@2.1.4` and `@solana/web3.js@1.98.4`.
+[Transition checklist](MODULAR_TRANSITION_CHECKLIST.md)
 
 ## Minting authority
 

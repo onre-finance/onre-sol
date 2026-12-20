@@ -350,4 +350,6 @@ pub enum OnreError {
     NotWhitelisted,
     #[msg("Only Whitelisted offers have a whitelist")]
     OfferNotWhitelisted,
+    #[msg("ONyc per-mint supply exclusions are configured; use refresh_managed_token_supply_exclusions")]
+    LegacySupplyExclusionsRetired,
 }

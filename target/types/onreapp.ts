@@ -7061,6 +7061,8 @@ export type Onreapp = {
         "Delegates to `mint_authority::mint_to` to mint ONyc tokens.",
         "Only the boss can call this instruction to mint ONyc tokens to their account.",
         "The program must have mint authority for the ONyc token.",
+        "Pass every configured excluded token account in order as read-only remaining",
+        "accounts. The exclusion cache is refreshed after minting, before market stats.",
         "Emits an `OnycTokensMintedEvent` upon success.",
         "",
         "# Arguments",
@@ -7442,6 +7444,9 @@ export type Onreapp = {
         },
         {
           "name": "legacyExcludedAccounts",
+          "docs": [
+            "Required until per-mint exclusions are configured, even if this PDA is uninitialized."
+          ],
           "optional": true,
           "pda": {
             "seeds": [
@@ -15318,7 +15323,9 @@ export type Onreapp = {
     {
       "name": "updateCirculatingSupplyExcludedBalance",
       "docs": [
-        "Refreshes the cached excluded ONyc balance from the configured owner ATAs."
+        "Refreshes the cached excluded ONyc balance from the configured owner ATAs",
+        "until per-mint exclusions are configured. Afterward, use",
+        "`refresh_managed_token_supply_exclusions`."
       ],
       "discriminator": [
         3,
@@ -15439,6 +15446,39 @@ export type Onreapp = {
         {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "supplyExclusions",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  117,
+                  112,
+                  112,
+                  108,
+                  121,
+                  95,
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  115,
+                  105,
+                  111,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "onycMint"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -19301,6 +19341,11 @@ export type Onreapp = {
       "code": 6171,
       "name": "offerNotWhitelisted",
       "msg": "Only Whitelisted offers have a whitelist"
+    },
+    {
+      "code": 6172,
+      "name": "legacySupplyExclusionsRetired",
+      "msg": "ONyc per-mint supply exclusions are configured; use refresh_managed_token_supply_exclusions"
     }
   ],
   "types": [

@@ -1,7 +1,11 @@
 mod common;
 
+use anchor_lang::AccountDeserialize;
+use anchor_spl::token::spl_token;
 use common::*;
-use onreapp::instructions::MAX_BUFFER_GROSS_APR;
+use onreapp::{instructions::MAX_BUFFER_GROSS_APR, state::CirculatingSupplyExcludedBalance};
+use solana_sdk::clock::Clock;
+use solana_sdk::instruction::AccountMeta;
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::Keypair;
 use solana_sdk::signer::Signer;
@@ -50,27 +54,44 @@ const ONE_YEAR_SECONDS: u64 = 31_536_000;
 const NAV_AFTER_ONE_YEAR_AT_5_PERCENT_APR: u64 = 1_051_411_506;
 
 #[test]
-fn test_mint_to_excluded_boss_updates_circulating_supply() {
-    let (mut svm, payer, _, onyc_mint, _) = setup_buffer_context(250_000, 0, 100, 1_000);
+fn test_mint_to_refreshes_legacy_exclusions_after_transfer_and_buffer_accrual() {
+    let (mut svm, payer, _, onyc_mint, holder) = setup_buffer_context(250_000, 0, 100, 1_000);
     let boss = payer.pubkey();
     let main_offer = read_state(&svm).main_offer;
     let reserve = find_reserve_vault_authority_pda().0;
     let management = find_management_fee_vault_pda().0;
     let performance = find_performance_fee_vault_pda().0;
-    set_and_refresh_circulating_supply_exclusions(
+    let holder_ata = create_token_account(&mut svm, &onyc_mint, &holder.pubkey(), 123_000_000);
+    let excluded = set_and_refresh_circulating_supply_exclusions(
         &mut svm,
         &payer,
         &onyc_mint,
-        &[boss, reserve, performance],
+        &[boss, reserve, performance, holder.pubkey()],
     );
     let management_ata = derive_ata(&management, &onyc_mint, &TOKEN_PROGRAM_ID);
+    let moved = 23_000_000;
+    let transfer = spl_token::instruction::transfer(
+        &TOKEN_PROGRAM_ID,
+        &holder_ata,
+        &management_ata,
+        &holder.pubkey(),
+        &[],
+        moved,
+    )
+    .unwrap();
+    send_tx(&mut svm, &[transfer], &[&payer, &holder]).unwrap();
     let before_management = get_token_balance(&svm, &management_ata);
 
     let supply_before = get_mint_supply(&svm, &onyc_mint);
     let amount = 100_000_000;
     advance_clock_by(&mut svm, THIRTY_DAYS_SECONDS);
-    let mint =
+    let mut mint =
         build_mint_to_ix_for_offer(&boss, &onyc_mint, amount, &TOKEN_PROGRAM_ID, &main_offer);
+    mint.accounts.extend(
+        excluded
+            .iter()
+            .map(|ata| AccountMeta::new_readonly(*ata, false)),
+    );
     send_tx(&mut svm, &[mint], &[&payer]).unwrap();
 
     let supply_after = get_mint_supply(&svm, &onyc_mint);
@@ -79,8 +100,16 @@ fn test_mint_to_excluded_boss_updates_circulating_supply() {
     let stats = read_market_stats(&svm);
     let management_delta = get_token_balance(&svm, &management_ata) - before_management;
     assert!(management_delta > 0);
-    assert_eq!(stats.circulating_supply, management_delta);
-    assert_eq!(stats.tvl, management_delta);
+    assert_eq!(stats.circulating_supply, moved + management_delta);
+    assert_eq!(stats.tvl, moved + management_delta);
+    let cache_pda = find_circulating_supply_excluded_balance_pda().0;
+    let cache_data = svm.get_account(&cache_pda).unwrap().data;
+    let cache =
+        CirculatingSupplyExcludedBalance::try_deserialize(&mut cache_data.as_slice()).unwrap();
+    let clock: Clock = svm.get_sysvar();
+    assert_eq!(cache.amount, supply_after - stats.circulating_supply);
+    assert_eq!(cache.last_updated_at, clock.unix_timestamp);
+    assert_eq!(cache.last_updated_slot, clock.slot);
 }
 
 #[test]
@@ -99,8 +128,11 @@ fn test_mint_to_initializes_unrefreshed_legacy_exclusion_cache() {
     send_tx(&mut svm, &[set], &[&payer]).unwrap();
 
     let amount = 100_000_000;
-    let mint =
+    let mut mint =
         build_mint_to_ix_for_offer(&boss, &onyc_mint, amount, &TOKEN_PROGRAM_ID, &main_offer);
+    let boss_ata = derive_ata(&boss, &onyc_mint, &TOKEN_PROGRAM_ID);
+    mint.accounts
+        .extend([boss_ata, reserve_ata].map(|ata| AccountMeta::new_readonly(ata, false)));
     send_tx(&mut svm, &[mint], &[&payer]).unwrap();
 
     assert!(svm.get_account(&cache_pda).is_some());
@@ -109,28 +141,53 @@ fn test_mint_to_initializes_unrefreshed_legacy_exclusion_cache() {
 }
 
 #[test]
-fn test_mint_to_requires_full_refresh_if_legacy_excluded_account_is_missing() {
+fn test_mint_to_requires_exact_legacy_exclusion_accounts_with_a_warm_cache() {
     let (mut svm, payer, _, onyc_mint, other) = setup_buffer_context(50_000, 50_000, 0, 0);
     let boss = payer.pubkey();
     let main_offer = read_state(&svm).main_offer;
     let owners = [boss, other.pubkey()];
     create_token_account(&mut svm, &onyc_mint, &owners[1], 123_000_000);
-    let set = build_set_circulating_supply_excluded_accounts_ix(&boss, &owners);
-    send_tx(&mut svm, &[set], &[&payer]).unwrap();
+    let excluded =
+        set_and_refresh_circulating_supply_exclusions(&mut svm, &payer, &onyc_mint, &owners);
 
     let amount = 100_000_000;
-    let mint =
+    let mut mint =
         build_mint_to_ix_for_offer(&boss, &onyc_mint, amount, &TOKEN_PROGRAM_ID, &main_offer);
     let supply = get_mint_supply(&svm, &onyc_mint);
-    let failure = send_tx(&mut svm, &[mint.clone()], &[&payer]).unwrap_err();
-    assert!(failure
-        .meta
-        .logs
-        .iter()
-        .any(|log| log.contains("MissingExcludedTokenAccount")));
-    assert_eq!(get_mint_supply(&svm, &onyc_mint), supply);
+    let cache_pda = find_circulating_supply_excluded_balance_pda().0;
+    let cache_before = svm.get_account(&cache_pda).unwrap().data;
+    for (accounts, error) in [
+        (vec![excluded[0]], "MissingExcludedTokenAccount"),
+        (
+            vec![excluded[1], excluded[0]],
+            "InvalidExcludedTokenAccount",
+        ),
+        (
+            vec![excluded[0], excluded[1], excluded[0]],
+            "TooManyExcludedTokenAccounts",
+        ),
+    ] {
+        let mut invalid_mint = mint.clone();
+        invalid_mint.accounts.extend(
+            accounts
+                .into_iter()
+                .map(|ata| AccountMeta::new_readonly(ata, false)),
+        );
+        let failure = send_tx(&mut svm, &[invalid_mint], &[&payer]).unwrap_err();
+        assert!(
+            failure.meta.logs.iter().any(|log| log.contains(error)),
+            "{:?}",
+            failure.meta.logs
+        );
+        assert_eq!(get_mint_supply(&svm, &onyc_mint), supply);
+        assert_eq!(svm.get_account(&cache_pda).unwrap().data, cache_before);
+    }
 
-    refresh_circulating_supply_excluded_balance(&mut svm, &payer, &onyc_mint, &owners);
+    mint.accounts.extend(
+        excluded
+            .into_iter()
+            .map(|ata| AccountMeta::new_readonly(ata, false)),
+    );
     send_tx(&mut svm, &[mint], &[&payer]).unwrap();
     assert_eq!(read_market_stats(&svm).circulating_supply, 0);
 }

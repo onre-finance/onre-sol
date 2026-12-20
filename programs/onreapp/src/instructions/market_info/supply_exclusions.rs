@@ -79,6 +79,30 @@ pub(crate) fn is_excluded_token_account(
     .is_some_and(|exclusions| exclusions.active().contains(token_account)))
 }
 
+pub(crate) fn validate_account_count(actual: usize, expected: usize) -> Result<()> {
+    require!(actual <= expected, OnreError::TooManyExcludedTokenAccounts);
+    require!(actual == expected, OnreError::MissingExcludedTokenAccount);
+    Ok(())
+}
+
+/// Re-sums every configured account in stored order, counting closed accounts as zero.
+pub(crate) fn refresh_amount(
+    mint: &InterfaceAccount<Mint>,
+    exclusions: &ManagedTokenSupplyExclusions,
+    accounts: &[AccountInfo],
+) -> Result<u64> {
+    let stored = exclusions.active();
+    validate_account_count(accounts.len(), stored.len())?;
+    for (account, expected) in accounts.iter().zip(stored) {
+        require_keys_eq!(
+            account.key(),
+            *expected,
+            OnreError::InvalidExcludedTokenAccount
+        );
+    }
+    sum_balances(mint, accounts, true)
+}
+
 /// Sums token accounts of `mint` under its token program. A closed account (empty
 /// and system-owned) counts as zero only when `allow_closed`, so the boss cannot
 /// store a non-token address while a refresh is never blocked by a holder closing
@@ -88,29 +112,38 @@ pub(crate) fn sum_balances(
     accounts: &[AccountInfo],
     allow_closed: bool,
 ) -> Result<u64> {
-    let token_program = *mint.to_account_info().owner;
     let mut total = 0_u64;
     for account in accounts {
-        if allow_closed && account.data_is_empty() && *account.owner == system_program::ID {
-            continue;
+        if let Some(token) = read_excluded_token(mint, account, allow_closed)? {
+            total = total
+                .checked_add(token.amount)
+                .ok_or(OnreError::MathOverflow)?;
         }
-        require_keys_eq!(
-            *account.owner,
-            token_program,
-            OnreError::InvalidExcludedTokenAccount
-        );
-        let token = TokenAccount::try_deserialize(&mut &account.try_borrow_data()?[..])
-            .map_err(|_| error!(OnreError::InvalidExcludedTokenAccount))?;
-        require_keys_eq!(
-            token.mint,
-            mint.key(),
-            OnreError::InvalidExcludedTokenAccount
-        );
-        total = total
-            .checked_add(token.amount)
-            .ok_or(OnreError::MathOverflow)?;
     }
     Ok(total)
+}
+
+pub(crate) fn read_excluded_token(
+    mint: &InterfaceAccount<Mint>,
+    account: &AccountInfo,
+    allow_closed: bool,
+) -> Result<Option<TokenAccount>> {
+    if allow_closed && account.data_is_empty() && *account.owner == system_program::ID {
+        return Ok(None);
+    }
+    require_keys_eq!(
+        *account.owner,
+        *mint.to_account_info().owner,
+        OnreError::InvalidExcludedTokenAccount
+    );
+    let token = TokenAccount::try_deserialize(&mut &account.try_borrow_data()?[..])
+        .map_err(|_| error!(OnreError::InvalidExcludedTokenAccount))?;
+    require_keys_eq!(
+        token.mint,
+        mint.key(),
+        OnreError::InvalidExcludedTokenAccount
+    );
+    Ok(Some(token))
 }
 
 /// Stores `excluded_amount` with the current time, mirrors it into the legacy

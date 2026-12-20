@@ -16,7 +16,7 @@ export async function executeMintTo(opts: GlobalOptions & Record<string, any>): 
                 });
             },
             title: "Mint To Transaction",
-            description: `Mints ${params.amount} tokens of ${params.mint.toBase58().slice(0, 12)}... to boss`,
+            description: `Mints ${params.amount} tokens of ${params.mint.toBase58().slice(0, 12)}... to boss and refreshes supply exclusions and market stats`,
             showParamSummary: {
                 title: "Minting tokens to boss:",
                 params: {

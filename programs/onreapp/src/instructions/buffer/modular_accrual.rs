@@ -85,22 +85,6 @@ pub(crate) fn accrue(
     max_supply: u64,
     max_mint: u64,
 ) -> Result<bool> {
-    Ok(
-        accrue_with_mint_amounts(program_id, a, authority_bump, now, max_supply, max_mint)?
-            .is_some(),
-    )
-}
-
-/// Returns the amounts minted to the reserve, management and performance ATAs.
-/// An uninitialized BUFFER returns `None`.
-pub(crate) fn accrue_with_mint_amounts(
-    program_id: &Pubkey,
-    a: &BufferContext,
-    authority_bump: u8,
-    now: i64,
-    max_supply: u64,
-    max_mint: u64,
-) -> Result<Option<[u64; 3]>> {
     if a.uses_onyc_legacy_buffer() {
         return accrue_onyc_legacy(program_id, a, authority_bump, now, max_supply, max_mint);
     }
@@ -111,7 +95,7 @@ pub(crate) fn accrue_with_mint_amounts(
             System::id(),
             OnreError::InvalidBufferStateAccount
         );
-        return Ok(None);
+        return Ok(false);
     }
     let mut buffer = load_buffer(program_id, a)?;
     let minter = a.minter(authority_bump)?;
@@ -204,11 +188,7 @@ pub(crate) fn accrue_with_mint_amounts(
         performance_fee_high_watermark: buffer.performance_fee_high_watermark,
         timestamp: now,
     });
-    Ok(Some([
-        split.reserve_mint_amount,
-        split.management_fee_mint_amount,
-        split.performance_fee_mint_amount,
-    ]))
+    Ok(true)
 }
 
 pub(crate) fn store_post_supply(program_id: &Pubkey, a: &BufferContext, now: i64) -> Result<()> {
@@ -233,7 +213,7 @@ fn accrue_onyc_legacy(
     now: i64,
     max_supply: u64,
     max_mint: u64,
-) -> Result<Option<[u64; 3]>> {
+) -> Result<bool> {
     require_onyc_legacy_buffer_address(program_id, a)?;
     if a.buffer_state.data_is_empty() {
         require_keys_eq!(
@@ -241,7 +221,7 @@ fn accrue_onyc_legacy(
             System::id(),
             OnreError::InvalidBufferStateAccount
         );
-        return Ok(None);
+        return Ok(false);
     }
     let mut buffer = load_onyc_legacy_buffer(program_id, a)?;
     validate_buffer_onyc_vault_accounts(
@@ -256,7 +236,7 @@ fn accrue_onyc_legacy(
     let minter = a.minter(authority_bump)?;
     let valuation = canonical_market_valuation(program_id, a)?;
     let (vector, nav) = get_active_vector_and_current_price(valuation.vectors, now as u64)?;
-    let accrual = accrue_buffer_core(
+    accrue_buffer_core(
         &mut buffer,
         vector.apr,
         nav,
@@ -284,11 +264,7 @@ fn accrue_onyc_legacy(
         },
     )?;
     store_pda_account(a.buffer_state, &buffer)?;
-    Ok(Some([
-        accrual.reserve_mint_amount,
-        accrual.management_fee_mint_amount,
-        accrual.performance_fee_mint_amount,
-    ]))
+    Ok(true)
 }
 
 fn require_onyc_legacy_buffer_address(program_id: &Pubkey, a: &BufferContext) -> Result<()> {
