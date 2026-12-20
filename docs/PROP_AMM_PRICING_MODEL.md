@@ -278,7 +278,9 @@ effective_volume = decayed_prev_net + curr_net + raw
 
 The current sell's own `raw` pair-asset value is included in `effective_volume`, so the order pays against the pressure it creates. ONYC buy pressure relief is the pair-asset net input paid by the buyer, not the 9-decimal ONYC amount minted. The code uses field names ending in `_stable` for this value, but the unit is the canonical pair asset's base units.
 
-If an epoch rolls over, current net sell pressure moves into `prev_net_sell_value_stable`; if two or more epochs elapsed, pressure resets to zero. Previous pressure decays linearly through the next epoch.
+If an epoch rolls over, current net sell pressure moves into `prev_net_sell_value_stable`; if two or more epochs elapsed, pressure resets to zero. Previous pressure decays linearly through the next epoch. The roll happens on the first trade after the epoch ended and restarts the epoch at that trade's timestamp; until then the ended epoch's net sell pressure counts in full. These are the deployed rules, kept for the legacy instructions so existing integrations quote them unchanged.
+
+The modular Prop AMM uses fixed epoch boundaries instead: see [`MODULAR_PROP_AMM.md`](MODULAR_PROP_AMM.md).
 
 ### Step 3: Calculate the Dynamic Wall
 

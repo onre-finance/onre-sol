@@ -11,17 +11,6 @@ pub fn ceil_div_u128(numerator: u128, denominator: u128) -> Option<u128> {
         .and_then(|adjusted| adjusted.checked_div(denominator))
 }
 
-/// Multiply a `u64` amount by basis points using floor division.
-///
-/// Returns `None` on overflow.
-pub fn mul_basis_points_floor(amount: u64, basis_points: u16) -> Option<u64> {
-    let amount_u128 = (amount as u128)
-        .checked_mul(basis_points as u128)?
-        .checked_div(10_000)?;
-
-    u64::try_from(amount_u128).ok()
-}
-
 /// Fixed-point exponentiation by squaring with half-up rounding at each multiply.
 ///
 /// `base` and the returned value use the same fixed-point `scale`.

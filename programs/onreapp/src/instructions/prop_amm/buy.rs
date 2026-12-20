@@ -181,14 +181,6 @@ pub fn open_swap_buy<'info>(
         SwapSide::Buy,
     )?;
 
-    execute_open_swap_buy(ctx, token_in_amount, minimum_out)
-}
-
-fn execute_open_swap_buy<'info>(
-    ctx: Context<'info, OpenSwapBuy<'info>>,
-    token_in_amount: u64,
-    minimum_out: u64,
-) -> Result<()> {
     let offer = ctx.accounts.offer.load()?;
     offer.require_enabled()?;
     require!(
@@ -310,7 +302,8 @@ fn execute_open_swap_buy<'info>(
     let buffer_is_initialized = ctx
         .accounts
         .buffer_accounts
-        .check_is_initialized(ctx.program_id)?;
+        .check_is_initialized(ctx.program_id)?
+        && ctx.accounts.state.onyc_legacy_buffer_active();
     let should_accrue = should_accrue_onyc_mint(
         &ctx.accounts.state,
         &ctx.accounts.token_out_mint,

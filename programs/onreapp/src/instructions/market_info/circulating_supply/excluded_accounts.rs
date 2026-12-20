@@ -1,38 +1,11 @@
 use crate::constants::{seeds, MAX_CIRCULATING_SUPPLY_EXCLUDED_ACCOUNTS};
 use crate::state::{CirculatingSupplyExcludedAccounts, State};
-use crate::utils::PdaAccountInit;
 use anchor_lang::prelude::*;
 
 #[event]
 pub struct CirculatingSupplyExcludedAccountsSetEvent {
     pub owners: [Pubkey; MAX_CIRCULATING_SUPPLY_EXCLUDED_ACCOUNTS],
     pub boss: Pubkey,
-}
-
-impl PdaAccountInit for CirculatingSupplyExcludedAccounts {
-    fn pda_seed_prefixes() -> &'static [&'static [u8]] {
-        &[seeds::CIRCULATING_SUPPLY_EXCLUDED_ACCOUNTS]
-    }
-
-    fn init_space() -> usize {
-        8 + CirculatingSupplyExcludedAccounts::INIT_SPACE
-    }
-
-    fn init_value(bump: u8) -> Self {
-        Self {
-            owners: [Pubkey::default(); MAX_CIRCULATING_SUPPLY_EXCLUDED_ACCOUNTS],
-            bump,
-            reserved: [0; 31],
-        }
-    }
-
-    fn invalid_owner_error() -> Error {
-        error!(crate::OnreError::InvalidCirculatingSupplyExcludedAccountsOwner)
-    }
-
-    fn invalid_data_error() -> Error {
-        error!(crate::OnreError::InvalidCirculatingSupplyExcludedAccountsData)
-    }
 }
 
 #[derive(Accounts)]

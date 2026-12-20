@@ -15,7 +15,7 @@ export async function executeStateUpdateExcludedBalance(opts: GlobalOptions & Re
             }),
             payer: context.helper.wallet.publicKey,
             title: "Update Circulating Supply Excluded Balance Transaction",
-            description: "Recomputes excluded ONyc balance from configured owner ATAs",
+            description: "Recomputes excluded ONyc balance from the active exclusion list",
             showParamSummary: {
                 title: "Updating excluded balance:",
                 params: {
