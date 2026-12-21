@@ -96,7 +96,7 @@ const header = Buffer.alloc(20);
 header.writeBigUInt64LE(BigInt(slot), 0);
 header.writeBigInt64LE(BigInt(unixTime), 8);
 header.writeUInt32LE(accounts.length, 16);
-const parts = [header];
+const parts: Buffer[] = [header];
 for (const a of accounts) {
     const meta = Buffer.alloc(13);
     meta.writeBigUInt64LE(BigInt(a.lamports), 0);
