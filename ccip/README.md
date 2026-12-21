@@ -15,9 +15,10 @@ diff against the audited upstream program small. `base-token-pool`, `rmn_remote`
 `Cargo.lock` started as upstream's.
 
 Follow the [testnet rollout checklist](DEVNET.md) for Base Sepolia ↔ Solana devnet-test.
-The local two-chain integration suite supports a
-[Base Sepolia fork round trip](DEVNET.md#local-base-sepolia-fork-round-trip) and an
-[Ethereum mainnet fork round trip](DEVNET.md#local-ethereum-mainnet-fork-round-trip).
+The local two-chain integration suite supports
+[Base Sepolia with a Solana fixture](DEVNET.md#local-base-sepolia-fork-round-trip),
+[Ethereum mainnet with a Solana fixture](DEVNET.md#local-ethereum-mainnet-fork-round-trip)
+and [Ethereum mainnet with a Solana mainnet snapshot](DEVNET.md#local-dual-mainnet-fork-round-trip).
 
 ## Diff against upstream
 

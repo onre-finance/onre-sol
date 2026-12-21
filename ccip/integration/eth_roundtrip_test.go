@@ -21,6 +21,11 @@ import (
 func TestOnReEthereumRoundTrip(t *testing.T) {
 	rpcURL := localEthereumAnvil(t)
 	env, fixture, pool := newOnreBridge(t, 0)
+	runOnReEthereumRoundTrip(t, rpcURL, env, fixture, pool)
+}
+
+func runOnReEthereumRoundTrip(t *testing.T, rpcURL string, env *testutils.TestEnv, fixture *onreFixture, pool tokens.TokenPool) {
+	t.Helper()
 	ctx := env.Ctx()
 	user := testutils.User.PublicKey()
 

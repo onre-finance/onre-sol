@@ -37,7 +37,18 @@ for (const account of JSON.parse(fs.readFileSync("target/idl/onreapp.json", "utf
     discriminators[Buffer.from(account.discriminator).toString("hex")] = account.name;
 }
 for (const { pubkey, account } of owned) {
-    want(pubkey, discriminators[account.data.subarray(0, 8).toString("hex")] ?? "program account");
+    const type = discriminators[account.data.subarray(0, 8).toString("hex")];
+    want(pubkey, type ?? "program account");
+    // Retiring a legacy ONyc offer requires both mints, even for pairs outside MINTS.
+    if (type === "Offer") {
+        const input = new PublicKey(account.data.subarray(8, 40));
+        const output = new PublicKey(account.data.subarray(40, 72));
+        if (input.equals(MINTS.ONyc) || output.equals(MINTS.ONyc)) {
+            for (const mint of [input, output]) {
+                if (!Object.values(MINTS).some((known) => known.equals(mint))) want(mint, "ONyc offer mint");
+            }
+        }
+    }
 }
 
 // 2. Mints, and the token accounts of every authority the program uses.

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 mode=${2:-}
-if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $mode != --roundtrip && $mode != --ethereum ) ]]; then
-    echo "Usage: $0 <scratch-directory> [--roundtrip | --ethereum]" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $mode != --roundtrip && $mode != --ethereum && $mode != --mainnet ) ]]; then
+    echo "Usage: $0 <scratch-directory> [--roundtrip | --ethereum | --mainnet]" >&2
     exit 2
 fi
 
@@ -29,6 +29,20 @@ onre="$repo_root/target/deploy/onreapp.so"
 if [[ ! -s "$pool" || ! -s "$onre" ]]; then
     echo "Build the burn-mint pool and OnRe SBF programs first. Expected $pool and $onre" >&2
     exit 1
+fi
+
+if [[ $mode == --mainnet ]]; then
+    fixtures_dir="${CCIP_SOLANA_FIXTURES_DIR:-$repo_root/programs/onreapp/tests/fixtures}"
+    if [[ ! -s "$fixtures_dir/mainnet/snapshot.bin" ]]; then
+        echo "Missing Solana account snapshot at $fixtures_dir/mainnet/snapshot.bin" >&2
+        exit 1
+    fi
+    if [[ ! -s "$fixtures_dir/squads/squads_v4.so" || ! -s "$fixtures_dir/squads/multisig.bin" ]]; then
+        echo "Missing Squads fixtures in $fixtures_dir/squads. Run scripts/mainnet-fork/fetch-squads.sh" >&2
+        exit 1
+    fi
+    CCIP_SOLANA_FIXTURES_DIR=$(cd "$fixtures_dir" && pwd)
+    export CCIP_SOLANA_FIXTURES_DIR
 fi
 
 download() {
@@ -79,7 +93,7 @@ cp "$pool" "$onre" "$upstream/contracts/target/deploy/"
 
 ethereum_patch="$integration_dir/ethereum.patch"
 patches=("$integration_dir/upstream.patch" "$integration_dir/recent-slot.patch")
-if [[ $mode == --ethereum ]]; then
+if [[ $mode == --ethereum || $mode == --mainnet ]]; then
     patches+=("$ethereum_patch")
 elif git -C "$upstream" apply --unidiff-zero --reverse --check "$ethereum_patch" 2>/dev/null; then
     git -C "$upstream" apply --unidiff-zero --reverse "$ethereum_patch"
@@ -108,10 +122,19 @@ fi
 case "$mode" in
     --roundtrip) test_name=TestOnReRoundTrip ;;
     --ethereum) test_name=TestOnReEthereumRoundTrip ;;
+    --mainnet) test_name=TestOnReMainnetRoundTrip ;;
 esac
 for file in "${ethereum_files[@]}"; do
-    if [[ $mode == --ethereum ]]; then
+    if [[ $mode == --ethereum || $mode == --mainnet ]]; then
         cp "$integration_dir/$file" "$test_dir/"
+    else
+        rm -f "$test_dir/$file"
+    fi
+done
+for source in "$integration_dir"/fork_*_test.go; do
+    file=${source##*/}
+    if [[ $mode == --mainnet ]]; then
+        cp "$source" "$test_dir/$file"
     else
         rm -f "$test_dir/$file"
     fi

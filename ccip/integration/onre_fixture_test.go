@@ -30,6 +30,9 @@ type onreFixture struct {
 	Buffer, Reserve, MarketStats         solana.PublicKey
 	Extras                               solana.AccountMetaSlice
 	legacyStats, supplyExclusions        solana.PublicKey
+	mainnet, expectFeeAccrual            bool
+	registryAuthority                    solana.PublicKey
+	configureRegistry                    func([]solana.Instruction)
 }
 
 func newOnreFixture(t *testing.T, ctx context.Context, client *rpc.Client, payer, mint solana.PrivateKey, pool tokens.TokenPool, userFunds uint64) *onreFixture {
@@ -239,21 +242,38 @@ func onreClock(ctx context.Context, client *rpc.Client) (int64, error) {
 	return clock.UnixTimestamp, nil
 }
 
+type onrePricingVector struct {
+	StartTime, BaseTime, BasePrice, APR, PriceFixDuration uint64
+}
+
+type onreMarketStats struct {
+	APY, CirculatingSupply, NAV uint64
+	NAVAdjustment               int64
+	TVL                         uint64
+	LastUpdatedAt               int64
+	LastUpdatedSlot             uint64
+}
+
 type onreSnapshot struct {
-	Supply, UserBalance, ReserveBalance               uint64
-	PreviousSupply, CirculatingSupply, ExcludedSupply uint64
-	LegacyCirculatingSupply                           uint64
-	LastAccrualTimestamp                              int64
+	Supply, UserBalance, PreviousSupply         uint64
+	BufferBalances                              [3]uint64
+	BufferTokenAccounts                         [3]solana.PublicKey
+	GrossAPR, HighWatermark                     uint64
+	ManagementFeeBPS, PerformanceFeeBPS         uint16
+	HighWatermarkEnabled                        bool
+	LastAccrualTimestamp                        int64
+	PricingVectors                              [10]onrePricingVector
+	MarketStats, LegacyMarketStats              onreMarketStats
+	ExcludedSupply, ExcludedTokenAccountBalance uint64
 }
 
 func (f *onreFixture) snapshot(t *testing.T, ctx context.Context, client *rpc.Client) onreSnapshot {
 	t.Helper()
 	commitment := config.DefaultCommitment
-	_, supply, err := tokens.TokenSupply(ctx, client, f.Mint, commitment)
+	decimals, supply, err := tokens.TokenSupply(ctx, client, f.Mint, commitment)
 	require.NoError(t, err)
+	require.EqualValues(t, onreMintDecimals, decimals)
 	_, user, err := tokens.TokenBalance(ctx, client, f.UserTokenAccount, commitment)
-	require.NoError(t, err)
-	_, reserve, err := tokens.TokenBalance(ctx, client, f.Reserve, commitment)
 	require.NoError(t, err)
 
 	// Decode the Borsh prefix of each Anchor account through the fields under test.
@@ -261,14 +281,42 @@ func (f *onreFixture) snapshot(t *testing.T, ctx context.Context, client *rpc.Cl
 		Mint, ReserveVault, ManagementVault, PerformanceVault solana.PublicKey
 		PreviousSupply, HighWatermark                         uint64
 		LastAccrualTimestamp                                  int64
+		GrossAPR                                              uint64
+		ManagementFeeBPS, PerformanceFeeBPS                   uint16
+		HighWatermarkEnabled                                  bool
 	}
 	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.Buffer, commitment, &buffer))
-	type marketStatsPrefix struct {
-		APY, CirculatingSupply uint64
+	require.Equal(t, f.Mint, buffer.Mint)
+	snapshot := onreSnapshot{
+		Supply: uint64(supply), UserBalance: uint64(user), PreviousSupply: buffer.PreviousSupply,
+		HighWatermark: buffer.HighWatermark, LastAccrualTimestamp: buffer.LastAccrualTimestamp,
+		GrossAPR: buffer.GrossAPR, ManagementFeeBPS: buffer.ManagementFeeBPS,
+		PerformanceFeeBPS: buffer.PerformanceFeeBPS, HighWatermarkEnabled: buffer.HighWatermarkEnabled,
 	}
-	var stats, legacyStats marketStatsPrefix
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.MarketStats, commitment, &stats))
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.legacyStats, commitment, &legacyStats))
+	for i, vault := range [3]solana.PublicKey{buffer.ReserveVault, buffer.ManagementVault, buffer.PerformanceVault} {
+		ata, _, err := tokens.FindAssociatedTokenAddress(solana.TokenProgramID, f.Mint, vault)
+		require.NoError(t, err)
+		_, balance, err := tokens.TokenBalance(ctx, client, ata, commitment)
+		require.NoError(t, err)
+		snapshot.BufferTokenAccounts[i] = ata
+		snapshot.BufferBalances[i] = uint64(balance)
+	}
+	require.Equal(t, f.Reserve, snapshot.BufferTokenAccounts[0])
+	pricerAddress, _, err := solana.FindProgramAddress([][]byte{[]byte("pricer"), f.Mint.Bytes(), {0}, make([]byte, 8)}, onreProgramID)
+	require.NoError(t, err)
+	var pricer struct {
+		InstanceID   uint64
+		Mint         solana.PublicKey
+		Denomination uint8
+		Vectors      [10]onrePricingVector
+	}
+	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, pricerAddress, commitment, &pricer))
+	require.Equal(t, f.Mint, pricer.Mint)
+	require.Zero(t, pricer.InstanceID)
+	require.Zero(t, pricer.Denomination)
+	snapshot.PricingVectors = pricer.Vectors
+	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.MarketStats, commitment, &snapshot.MarketStats))
+	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.legacyStats, commitment, &snapshot.LegacyMarketStats))
 	var exclusions struct {
 		Mint           solana.PublicKey
 		TokenAccounts  [20]solana.PublicKey
@@ -276,11 +324,13 @@ func (f *onreFixture) snapshot(t *testing.T, ctx context.Context, client *rpc.Cl
 		ExcludedAmount uint64
 	}
 	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.supplyExclusions, commitment, &exclusions))
-
-	return onreSnapshot{
-		Supply: uint64(supply), UserBalance: uint64(user), ReserveBalance: uint64(reserve),
-		PreviousSupply: buffer.PreviousSupply, CirculatingSupply: stats.CirculatingSupply,
-		LegacyCirculatingSupply: legacyStats.CirculatingSupply,
-		ExcludedSupply:          exclusions.ExcludedAmount, LastAccrualTimestamp: buffer.LastAccrualTimestamp,
+	require.Equal(t, f.Mint, exclusions.Mint)
+	require.LessOrEqual(t, int(exclusions.Count), len(exclusions.TokenAccounts))
+	snapshot.ExcludedSupply = exclusions.ExcludedAmount
+	for _, account := range exclusions.TokenAccounts[:exclusions.Count] {
+		_, balance, err := tokens.TokenBalance(ctx, client, account, commitment)
+		require.NoError(t, err)
+		snapshot.ExcludedTokenAccountBalance += uint64(balance)
 	}
+	return snapshot
 }

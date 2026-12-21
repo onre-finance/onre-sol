@@ -22,6 +22,22 @@ func init() {
 	Admin = solana.NewWallet().PrivateKey
 }
 
+// NativeValidatorGenesis configures the next native validator in the test.
+type NativeValidatorGenesis struct {
+	Flags              []string
+	UpgradeAuthorities map[string]solana.PublicKey
+	Check              func(*rpc.Client)
+}
+
+var nativeValidatorGenesis *NativeValidatorGenesis
+
+func SetNativeValidatorGenesis(t *testing.T, genesis NativeValidatorGenesis) {
+	t.Helper()
+	require.Nil(t, nativeValidatorGenesis, "native validator genesis has already been configured")
+	nativeValidatorGenesis = &genesis
+	t.Cleanup(func() { nativeValidatorGenesis = nil })
+}
+
 func startNativeValidator(t *testing.T, programs map[string]string, dir string, admin solana.PrivateKey, accounts []PreloadedAccount) string {
 	t.Helper()
 
@@ -51,9 +67,18 @@ func startNativeValidator(t *testing.T, programs map[string]string, dir string, 
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		args = append(args, "--upgradeable-program", programs[name], filepath.Join(dir, name+".so"), admin.PublicKey().String())
+		authority := admin.PublicKey()
+		if nativeValidatorGenesis != nil {
+			if override, ok := nativeValidatorGenesis.UpgradeAuthorities[name]; ok {
+				authority = override
+			}
+		}
+		args = append(args, "--upgradeable-program", programs[name], filepath.Join(dir, name+".so"), authority.String())
 	}
 	args = append(args, preloadAccountFlags(t, dir, accounts)...)
+	if nativeValidatorGenesis != nil {
+		args = append(args, nativeValidatorGenesis.Flags...)
+	}
 
 	cmd := exec.CommandContext(t.Context(), "solana-test-validator", args...)
 	log, err := os.Create(filepath.Join(dir, "validator-stdout.log"))
@@ -99,6 +124,9 @@ func startNativeValidator(t *testing.T, programs map[string]string, dir string, 
 		case <-tick.C:
 			if slot, err := client.GetSlot(ctx, rpc.CommitmentFinalized); err == nil && slot >= 5 {
 				t.Logf("native validator ready at %s", rpcURL)
+				if nativeValidatorGenesis != nil {
+					nativeValidatorGenesis.Check(client)
+				}
 				return rpcURL
 			}
 		}

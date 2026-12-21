@@ -3,6 +3,7 @@ package contracts
 
 import (
 	"encoding/binary"
+	"math"
 	"math/big"
 	"slices"
 	"testing"
@@ -52,6 +53,17 @@ func TestOnReBridge(t *testing.T) {
 
 func newOnreBridge(t *testing.T, userFunds uint64) (*testutils.TestEnv, *onreFixture, tokens.TokenPool) {
 	t.Helper()
+	env := newOnreBridgeEnv(t)
+	user := testutils.User
+	mint := solana.NewWallet().PrivateKey
+	pool, err := tokens.NewTokenPool(config.SPLTokenProgram, config.CcipBurnMintTokenPoolProgram, mint.PublicKey())
+	require.NoError(t, err)
+	fixture := newOnreFixture(t, env.Ctx(), env.Client, user, mint, pool, userFunds)
+	return env, fixture, pool
+}
+
+func newOnreBridgeEnv(t *testing.T) *testutils.TestEnv {
+	t.Helper()
 	env := testutils.NewTestEnv(t).WithTrafficConfig().Build()
 	env.SetOnrampLookupTable()
 	ctx := env.Ctx()
@@ -59,12 +71,7 @@ func newOnreBridge(t *testing.T, userFunds uint64) (*testutils.TestEnv, *onreFix
 	require.NoError(t, common.ExtendLookupTable(ctx, env.Client, env.OfframpLookupTableAddr,
 		testutils.Admin, []solana.PublicKey{config.CommitteeVerifierProgram, config.CVConfigPDA, config.AllowedOfframpEvmPDA}))
 	require.NoError(t, common.AwaitSlotChange(ctx, env.Client))
-	user := testutils.User
-	mint := solana.NewWallet().PrivateKey
-	pool, err := tokens.NewTokenPool(config.SPLTokenProgram, config.CcipBurnMintTokenPoolProgram, mint.PublicKey())
-	require.NoError(t, err)
-	fixture := newOnreFixture(t, ctx, env.Client, user, mint, pool, userFunds)
-	return env, fixture, pool
+	return env
 }
 
 func prepareOnreBridge(t *testing.T, env *testutils.TestEnv, pool tokens.TokenPool) submitOnreBridge {
@@ -230,25 +237,42 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 	require.NoError(t, err)
 	require.Equal(t, pool.ToTokenPoolEntries(), table)
 
-	propose, err := ccip_router.NewCcipAdminProposeAdministratorInstruction(admin.PublicKey(),
+	authority := admin.PublicKey()
+	if fixture.configureRegistry != nil {
+		authority = fixture.registryAuthority
+	}
+	propose, err := ccip_router.NewCcipAdminProposeAdministratorInstruction(authority,
 		config.RouterConfigPDA, pool.AdminRegistryPDA, pool.Mint, registryAdmin.PublicKey(), solana.SystemProgramID)
 	require.NoError(t, err)
 	accept, err := ccip_router.NewAcceptAdminRoleTokenAdminRegistryInstruction(config.RouterConfigPDA,
-		pool.AdminRegistryPDA, pool.Mint, admin.PublicKey())
+		pool.AdminRegistryPDA, pool.Mint, authority)
 	require.NoError(t, err)
 	setPool, err := ccip_router.NewSetPoolInstruction(pool.WritableIndexes, config.RouterConfigPDA,
-		pool.AdminRegistryPDA, pool.Mint, pool.PoolLookupTable, admin.PublicKey())
+		pool.AdminRegistryPDA, pool.Mint, pool.PoolLookupTable, authority)
 	require.NoError(t, err)
 	setInterface, err := ccip_router.NewSetPoolInterfaceImplementationInstruction(
 		ccip_router.SetPoolInterfaceImplementationParams{
 			Mint:              pool.Mint,
 			InterfaceVersion:  1,
 			AccountResolution: ccip_router.ResolutionType_NoResolution,
-		}, config.RouterConfigPDA, pool.AdminRegistryPDA, admin.PublicKey(),
+		}, config.RouterConfigPDA, pool.AdminRegistryPDA, authority,
 		config.RouterEventAuthorityPDA, config.CcipRouterProgram)
 	require.NoError(t, err)
-	testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{propose, accept, setPool, setInterface},
-		registryAdmin, config.DefaultCommitment, common.AddSigners(admin))
+	if fixture.configureRegistry == nil {
+		testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{propose, accept, setPool, setInterface},
+			registryAdmin, config.DefaultCommitment, common.AddSigners(admin))
+	} else {
+		testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{propose}, registryAdmin, config.DefaultCommitment)
+		fixture.configureRegistry([]solana.Instruction{accept, setPool, setInterface})
+	}
+	var registry ccip_router.TokenAdminRegistry
+	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, env.Client, pool.AdminRegistryPDA, config.DefaultCommitment, &registry))
+	require.Equal(t, authority, registry.Administrator)
+	require.True(t, registry.PendingAdministrator.IsZero())
+	require.Equal(t, pool.Mint, registry.Mint)
+	require.Equal(t, pool.PoolLookupTable, registry.LookupTable)
+	require.EqualValues(t, 1, registry.InterfaceVersion)
+	require.False(t, registry.AccountResolutionEnabled)
 }
 
 func onreEVMAddress(t *testing.T, address []byte) []byte {
@@ -316,23 +340,38 @@ func assertOnreBridge(t *testing.T, fixture *onreFixture, pool tokens.TokenPool,
 		logs = logs[i+1:]
 	}
 
-	require.Greater(t, after.LastAccrualTimestamp, before.LastAccrualTimestamp)
-	require.Greater(t, after.ReserveBalance, before.ReserveBalance)
-	accrued := after.ReserveBalance - before.ReserveBalance
-	// The fixture accrues 100% gross APR against a flat Pricer, with both fee rates zero.
-	const secondsPerYear = 31_536_000
-	elapsed := uint64(after.LastAccrualTimestamp - before.LastAccrualTimestamp)
-	require.Equal(t, before.Supply, before.PreviousSupply)
-	require.Equal(t, before.Supply*elapsed/secondsPerYear, accrued)
-	require.Equal(t, int64(before.UserBalance)+bridgeDelta, int64(after.UserBalance))
-	require.Equal(t, int64(before.Supply+accrued)+bridgeDelta, int64(after.Supply))
-	require.Equal(t, after.Supply, after.PreviousSupply)
-	require.Equal(t, onreExcludedFunds, after.ExcludedSupply)
-	require.Equal(t, after.Supply-after.ExcludedSupply, after.CirculatingSupply)
-	require.Equal(t, after.CirculatingSupply, after.LegacyCirculatingSupply)
+	accrual := assertOnreAccounting(t, fixture, before, after, result.Slot, bridgeDelta)
 	tx, err := result.Transaction.GetTransaction()
 	require.NoError(t, err)
 	keys := common.GetAllKeys(tx, result.Meta)
+	accountKeys := func(indices []uint16) []solana.PublicKey {
+		accounts := make([]solana.PublicKey, len(indices))
+		for i, index := range indices {
+			accounts[i] = keys[index]
+		}
+		return accounts
+	}
+	mintAuthority, _, err := solana.FindProgramAddress([][]byte{[]byte("mint_authority")}, onreProgramID)
+	require.NoError(t, err)
+	settledSupplyChange := byte(0)
+	bridgeAccounts := []solana.PublicKey{pool.Mint, fixture.UserTokenAccount, fixture.MintMultisig, pool.PoolSigner}
+	if tokenOpcode == token.Instruction_Burn {
+		settledSupplyChange = 1
+		bridgeAccounts = []solana.PublicKey{pool.PoolTokenAccount, pool.Mint, pool.PoolSigner}
+	}
+	settleData, err := onreInstruction("settle_managed_token_buffer_for_bridge",
+		binary.LittleEndian.AppendUint64([]byte{settledSupplyChange}, onreBridgeAmount)).Data()
+	require.NoError(t, err)
+	settleAccounts := []solana.PublicKey{pool.PoolSigner}
+	for _, account := range fixture.Extras[1:] {
+		settleAccounts = append(settleAccounts, account.PublicKey)
+	}
+	expectedMints := make(map[solana.PublicKey]uint64, len(accrual))
+	for i, amount := range accrual {
+		if amount > 0 {
+			expectedMints[after.BufferTokenAccounts[i]] = amount
+		}
+	}
 	settled, bridged := false, false
 	for _, group := range result.Meta.InnerInstructions {
 		if keys[tx.Message.Instructions[group.Index].ProgramIDIndex] != ramp {
@@ -342,22 +381,125 @@ func assertOnreBridge(t *testing.T, fixture *onreFixture, pool tokens.TokenPool,
 			switch {
 			case keys[ix.ProgramIDIndex] == onreProgramID && ix.StackHeight == 3:
 				require.False(t, settled, "expected exactly one OnRe settlement CPI")
+				require.Equal(t, settleData, []byte(ix.Data))
+				require.Equal(t, settleAccounts, accountKeys(ix.Accounts))
 				settled = true
+			case keys[ix.ProgramIDIndex] == pool.Program && ix.StackHeight == 4 && len(ix.Data) == 10 && ix.Data[0] == token.Instruction_MintToChecked:
+				require.True(t, settled && !bridged, "BUFFER accrual must run inside bridge settlement")
+				accounts := accountKeys(ix.Accounts)
+				require.Len(t, accounts, 4)
+				require.Equal(t, []solana.PublicKey{pool.Mint, accounts[1], fixture.MintMultisig, mintAuthority}, accounts)
+				amount, expected := expectedMints[accounts[1]]
+				require.True(t, expected, "unexpected BUFFER mint to %s", accounts[1])
+				require.Equal(t, amount, binary.LittleEndian.Uint64(ix.Data[1:9]))
+				require.EqualValues(t, onreMintDecimals, ix.Data[9])
+				delete(expectedMints, accounts[1])
 			case keys[ix.ProgramIDIndex] == pool.Program && ix.StackHeight == 3 && len(ix.Data) == 9 && ix.Data[0] == tokenOpcode:
 				require.True(t, settled, "bridge supply change ran before OnRe settlement")
 				require.False(t, bridged, "expected exactly one bridge supply change")
 				require.Equal(t, uint64(onreBridgeAmount), binary.LittleEndian.Uint64(ix.Data[1:]))
+				require.Equal(t, bridgeAccounts, accountKeys(ix.Accounts))
 				bridged = true
 			}
 		}
 	}
 	require.True(t, bridged, "expected the pool's SPL bridge mint or burn CPI")
+	require.Empty(t, expectedMints, "expected every nonzero BUFFER mint through the multisig")
 	raw, err := tx.MarshalBinary()
 	require.NoError(t, err)
 	lookups := tx.Message.GetAddressTableLookups()
 	require.Contains(t, lookups.GetTableIDs(), pool.PoolLookupTable)
 	require.NotNil(t, result.Meta.ComputeUnitsConsumed)
-	t.Logf("signature=%s compute=%d bytes=%d static accounts=%d lookup tables=%d lookup accounts=%d supply=%d to %d reserve accrual=%d circulating=%d",
+	t.Logf("signature=%s compute=%d bytes=%d static accounts=%d lookup tables=%d lookup accounts=%d supply=%d to %d reserve accrual=%d management fee=%d performance fee=%d excluded=%d circulating=%d",
 		tx.Signatures[0], *result.Meta.ComputeUnitsConsumed, len(raw), len(tx.Message.AccountKeys),
-		len(lookups), lookups.NumLookups(), before.Supply, after.Supply, accrued, after.CirculatingSupply)
+		len(lookups), lookups.NumLookups(), before.Supply, after.Supply, accrual[0], accrual[1], accrual[2], after.ExcludedSupply, after.MarketStats.CirculatingSupply)
+}
+
+func assertOnreAccounting(t *testing.T, fixture *onreFixture, before, after onreSnapshot, slot uint64, bridgeDelta int64) [3]uint64 {
+	t.Helper()
+	require.Greater(t, after.LastAccrualTimestamp, before.LastAccrualTimestamp)
+	require.Equal(t, before.Supply, before.PreviousSupply)
+	require.Equal(t, after.Supply, after.PreviousSupply)
+	require.Equal(t, int64(before.UserBalance)+bridgeDelta, int64(after.UserBalance))
+	require.Equal(t, before.BufferTokenAccounts, after.BufferTokenAccounts)
+	require.Equal(t, before.PricingVectors, after.PricingVectors)
+	require.Equal(t, before.GrossAPR, after.GrossAPR)
+	require.Equal(t, before.ManagementFeeBPS, after.ManagementFeeBPS)
+	require.Equal(t, before.PerformanceFeeBPS, after.PerformanceFeeBPS)
+	require.Equal(t, before.HighWatermarkEnabled, after.HighWatermarkEnabled)
+
+	accrual, nav, apy := expectedOnreAccrual(t, before, after.LastAccrualTimestamp)
+	stats := after.MarketStats
+	require.InDelta(t, nav, stats.NAV, 1, "stepped canonical NAV")
+	require.Equal(t, apy, stats.APY)
+	require.Equal(t, max(before.HighWatermark, stats.NAV), after.HighWatermark)
+	var gross uint64
+	for i, amount := range accrual {
+		require.Equal(t, before.BufferBalances[i]+amount, after.BufferBalances[i], "BUFFER token account %s", after.BufferTokenAccounts[i])
+		gross += amount
+	}
+	if !fixture.mainnet {
+		// The synthetic fixture uses a flat Pricer, 100% gross APR and zero fees.
+		elapsed := uint64(after.LastAccrualTimestamp - before.LastAccrualTimestamp)
+		require.Greater(t, after.BufferBalances[0], before.BufferBalances[0])
+		require.Equal(t, before.Supply*elapsed/31_536_000, accrual[0])
+		require.Equal(t, onreExcludedFunds, after.ExcludedSupply)
+	}
+	if fixture.expectFeeAccrual {
+		for _, amount := range accrual {
+			require.Positive(t, amount, "fork-only policy must mint to all three BUFFER vaults")
+		}
+	}
+	require.Equal(t, int64(before.Supply+gross)+bridgeDelta, int64(after.Supply))
+	require.Equal(t, before.ExcludedSupply, after.ExcludedSupply)
+	require.Equal(t, after.ExcludedTokenAccountBalance, after.ExcludedSupply)
+	require.GreaterOrEqual(t, after.Supply, after.ExcludedSupply)
+	require.Equal(t, after.Supply-after.ExcludedSupply, stats.CirculatingSupply)
+	require.Equal(t, onreMulDiv(stats.CirculatingSupply, stats.NAV, 1_000_000_000), stats.TVL)
+	require.Equal(t, after.LastAccrualTimestamp, stats.LastUpdatedAt)
+	require.Equal(t, slot, stats.LastUpdatedSlot)
+	require.Equal(t, stats, after.LegacyMarketStats)
+	return accrual
+}
+
+func expectedOnreAccrual(t *testing.T, before onreSnapshot, now int64) ([3]uint64, uint64, uint64) {
+	t.Helper()
+	require.GreaterOrEqual(t, now, before.LastAccrualTimestamp)
+	timestamp := uint64(now)
+	var active onrePricingVector
+	for _, vector := range before.PricingVectors {
+		if vector.StartTime > active.StartTime && vector.StartTime <= timestamp {
+			active = vector
+		}
+	}
+	require.NotZero(t, active.StartTime, "active canonical Pricer vector")
+	require.GreaterOrEqual(t, timestamp, active.BaseTime)
+	require.NotZero(t, active.PriceFixDuration)
+	const secondsPerDay = 86_400
+	const secondsPerYear = 365 * secondsPerDay
+	const aprScale = 1_000_000
+	dailyFactor := 1 + float64(active.APR)/(365*aprScale)
+	stepEnd := ((timestamp-active.BaseTime)/active.PriceFixDuration + 1) * active.PriceFixDuration
+	dayNAV := math.Round(float64(active.BasePrice) * math.Pow(dailyFactor, float64(stepEnd/secondsPerDay)))
+	partialNAV := math.Round((math.Round(dayNAV*dailyFactor) - dayNAV) * float64(stepEnd%secondsPerDay) / secondsPerDay)
+	nav := uint64(dayNAV + partialNAV)
+	apy := uint64(math.Round((math.Pow(dailyFactor, 365) - 1) * aprScale))
+
+	var gross, management, performance uint64
+	elapsed := uint64(now - before.LastAccrualTimestamp)
+	if before.GrossAPR > active.APR {
+		delta := before.GrossAPR - active.APR
+		// Accrue against the previous BUFFER baseline, discounted by target NAV growth.
+		gross = onreMulDiv(before.PreviousSupply, delta*elapsed, secondsPerYear*aprScale+active.APR*elapsed)
+		management = onreMulDiv(gross, min(uint64(before.ManagementFeeBPS)*100, delta), delta)
+		if !before.HighWatermarkEnabled || (before.HighWatermark != 0 && nav >= before.HighWatermark) {
+			performance = onreMulDiv(gross-management, uint64(before.PerformanceFeeBPS), 10_000)
+		}
+	}
+	return [3]uint64{gross - management - performance, management, performance}, nav, apy
+}
+
+func onreMulDiv(x, y, denominator uint64) uint64 {
+	product := new(big.Int).Mul(new(big.Int).SetUint64(x), new(big.Int).SetUint64(y))
+	return product.Quo(product, new(big.Int).SetUint64(denominator)).Uint64()
 }
