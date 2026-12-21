@@ -15,6 +15,7 @@ diff against the audited upstream program small. `base-token-pool`, `rmn_remote`
 `Cargo.lock` started as upstream's.
 
 Follow the [testnet rollout checklist](DEVNET.md) for Base Sepolia ↔ Solana devnet-test.
+See [focused Solana CCIP integration](DEVNET.md#focused-solana-ccip-integration) for the local validator test.
 
 ## Diff against upstream
 
@@ -158,14 +159,13 @@ Set these writable bits in the token admin registry, along with upstream's.
 
 ## Unverified
 
-- **End-to-end.** The onreapp side has LiteSVM tests. The pool's CPI is checked only by
-  compilation and the discriminator test. The account order and writability come from
-  onreapp's IDL. The Solana Devnet ↔ Base Sepolia round trip is the end-to-end check.
+- **Public testnet round trip.** The Base Sepolia ↔ Solana Devnet run verifies live
+  relay, deployment and registry configuration on the target lanes.
 - **Compute.** Each inbound message now also pays for BUFFER accrual and the market-stats
   refresh. Check that the destination gas / compute configured for this token on
   Solana-bound lanes covers it. Otherwise executions fail and need manual execution.
 - **CPI depth.** Offramp or router (1) → pool (2) → onreapp (3) → token program (4).
-  This fits Solana's limit, with nothing to spare.
+  Verify this call stack on the target cluster.
 - **The v2 instructions.** They settle too, but nothing delivers them the settlement
   accounts yet (see "Pool interface: v1 only").
 - **Account locks.** The execute transaction locks 15 more accounts, minus duplicates.

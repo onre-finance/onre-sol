@@ -1,0 +1,106 @@
+package testutils
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/gagliardetto/solana-go"
+	"github.com/gagliardetto/solana-go/rpc"
+	"github.com/smartcontractkit/freeport"
+	"github.com/stretchr/testify/require"
+)
+
+func init() {
+	Admin = solana.NewWallet().PrivateKey
+}
+
+func startNativeValidator(t *testing.T, programs map[string]string, dir string, admin solana.PrivateKey, accounts []PreloadedAccount) string {
+	t.Helper()
+
+	ports, err := freeport.Take(6)
+	require.NoError(t, err)
+	t.Cleanup(func() { freeport.Return(ports) })
+	rpcPort := ports[0]
+	// The validator opens its WebSocket on the port directly after RPC.
+	ws, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(rpcPort+1)))
+	require.NoError(t, err)
+	require.NoError(t, ws.Close())
+
+	ledger := filepath.Join(dir, "ledger")
+	args := append([]string{}, DefaultValidatorFlags...)
+	args = append(args,
+		"--config", filepath.Join(dir, "solana.yml"),
+		"--bind-address", "127.0.0.1",
+		"--ledger", ledger,
+		"--mint", admin.PublicKey().String(),
+		"--rpc-port", strconv.Itoa(rpcPort),
+		"--faucet-port", strconv.Itoa(ports[2]),
+		"--gossip-port", strconv.Itoa(ports[4]),
+	)
+	names := make([]string, 0, len(programs))
+	for name := range programs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		args = append(args, "--upgradeable-program", programs[name], filepath.Join(dir, name+".so"), admin.PublicKey().String())
+	}
+	args = append(args, preloadAccountFlags(t, dir, accounts)...)
+
+	cmd := exec.CommandContext(t.Context(), "solana-test-validator", args...)
+	log, err := os.Create(filepath.Join(dir, "validator-stdout.log"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = log.Close() })
+	cmd.Stdout, cmd.Stderr = log, log
+	require.NoError(t, cmd.Start())
+	exited := make(chan struct{})
+	var exitErr error
+	go func() {
+		exitErr = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+		if t.Failed() {
+			output, _ := os.ReadFile(log.Name())
+			t.Logf("validator output:\n%s", output)
+			if f, err := os.Open(filepath.Join(ledger, "validator.log")); err == nil {
+				defer f.Close()
+				if size, err := f.Seek(0, 2); err == nil {
+					tail := make([]byte, min(size, 4096))
+					_, _ = f.ReadAt(tail, size-int64(len(tail)))
+					t.Logf("validator log tail:\n%s", tail)
+				}
+			}
+		}
+	})
+
+	rpcURL := fmt.Sprintf("http://127.0.0.1:%d", rpcPort)
+	client := rpc.New(rpcURL)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-exited:
+			t.Fatalf("validator exited before RPC became ready: %v", exitErr)
+		case <-ctx.Done():
+			t.Fatalf("validator RPC %s did not become ready: %v", rpcURL, ctx.Err())
+		case <-tick.C:
+			if slot, err := client.GetSlot(ctx, rpc.CommitmentFinalized); err == nil && slot >= 5 {
+				t.Logf("native validator ready at %s", rpcURL)
+				return rpcURL
+			}
+		}
+	}
+}

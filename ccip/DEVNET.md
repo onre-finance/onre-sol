@@ -33,7 +33,7 @@ Snapshot taken on 2026-12-21 at Base Sepolia block `74638298` and Solana Devnet 
 ## 3. Connect and register the pools
 
 - [ ] **Base remote.** As Base pool owner, use `applyChainUpdates` for Solana selector `16423721717087811551`. Encode the Solana mint and the Solana per-mint pool config PDA as 32-byte values decoded from their base58 addresses. Use the config PDA as the remote pool value, and use the mint as the remote token value.
-- [ ] **Solana remote.** As Solana pool owner, call `init_chain_remote_config` for Base selector `10344971235874465080` with the mONyc address, 9 remote decimals and an empty remote pool list. Then use `append_remote_pool_addresses` to add the Base pool. Store both EVM addresses as 32-byte ABI-encoded addresses, with 12 leading zero bytes before the 20-byte address. Read both pools' remote token and remote pool values back and compare the bytes. [CCIP v1 source pool address encoding](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/programs/ccip-common/src/v1.rs#L578) · [Solana v1 pool validation](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/programs/base-token-pool/src/v1.rs#L60)
+- [ ] **Solana remote.** As Solana pool owner, call `init_chain_remote_config` for Base selector `10344971235874465080` with the 32-byte ABI-encoded mONyc address (12 leading zero bytes followed by the 20-byte address), 9 remote decimals and an empty remote pool list. Then use `append_remote_pool_addresses` with the raw 20-byte Base pool address. On 1.6 lanes the DON supplies the raw 20-byte source pool address. On 2.0 lanes the OffRamp normalizes the padded source pool address to 20 bytes before calling the pool's legacy interface. Read both pools' remote token and remote pool values back and compare the bytes. [OffRamp source pool normalization](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/programs/ccip-offramp/src/instructions/execute/token_transfer.rs#L293-L305) · [Upstream OffRamp fixture](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/tests/ccip/offramp_test.go#L1292-L1305)
 - [ ] **Rate limits.** Configure and read back inbound and outbound buckets on both pools. Base configures them in `applyChainUpdates` or the pool's rate-limit setter. Solana uses `set_chain_rate_limit`. Use agreed devnet capacities and refill rates in 9-decimal base units, with the smoke-test amount within both the source outbound and destination inbound capacity.
 - [ ] **Solana ALT and registration.** Populate the pool ALT with Chainlink's indices 0–9, followed by the OnRe accounts at exact indices 10–24. Preserve repeated addresses, including the mint and token program. Check the actual table addresses and order on-chain once the extension is active. As registry admin, call router `set_pool` with the ALT and writable indexes `[4,7,13,17,19,20,21,22,23]` for this ONyc mint. Read back the ALT and bitmap and verify pool interface **1 / NoResolution**. Interface 1 forwards the settlement accounts on the target lanes. [Upstream ALT order](https://docs.chain.link/ccip/v1/svm/tutorials/cross-chain-tokens/production-multisig-tutorial#step-4-create-address-lookup-table) · [Pinned v1 pool writable indexes](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/utils/tokens/tokenpool.go#L157) · [OnRe ALT indices](README.md#pool-lookup-table)
 - [ ] **Base registration.** From the Safe, call `TokenAdminRegistry.setPool(mONyc, basePool)`. Read back the registered pool and verify each chain sees the expected remote configuration, with Solana's pool config PDA on the Base side.
@@ -72,21 +72,47 @@ upgrade-authority public key so initialization can be tested later. Allow the va
 to advance (the smoke test waited for confirmed slot 5), fund a local payer, and simulate
 the version instruction against the loopback RPC. With the official release artifacts
 loaded alongside the OnRe pool, version simulations returned `ccip-router 2.1.1`,
-`ccip-offramp 2.1.1` and `burnmint-token-pool 2.1.1-onre.1`. Mint, burn and settlement
-CPI remain untested in this fixture. [Chainlink Solana release artifacts](https://github.com/smartcontractkit/chainlink-ccip-solana/releases/tag/contracts%2Fv2.1.1)
+`ccip-offramp 2.1.1` and `burnmint-token-pool 2.1.1-onre.1`. [Chainlink Solana release artifacts](https://github.com/smartcontractkit/chainlink-ccip-solana/releases/tag/contracts%2Fv2.1.1)
 
-**Focused Solana CCIP integration.** Adapt the pinned Go harness to load onreapp and
-the OnRe pool, initialize the managed mint's BUFFER, configure the mint multisig and
-pool signer as bridge settler, and register the extended ALT. Start with the Router
-`ccip_send_v2` case selecting pool interface 1 (`NoResolution`) and the OffRamp
-`token v1 bnm` case, which executes through a real OffRamp with a synthetic EVM
-message and local verifier keys. These cases exercise v1 pool calls through local
-ramps, including the v2 Router send path. Section 4 covers the public 1.6 lanes.
-This harness uses CTF Docker and Go 1.27.1 without the hybrid Job Distributor.
-Go 1.27.1 was unavailable locally. The release omits two Lombard mock binaries
-expected by the upstream `Anchor.toml`. Build them or omit those entries in an
-isolated focused fixture.
-[Router test](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/tests/ccip/onramp_test.go#L2531) · [OffRamp test](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/tests/ccip/offramp_test.go#L1328)
+### Focused Solana CCIP integration
+
+From the repository root, build both programs for the program IDs used by the local
+fixture. Use the default onreapp build and build the pool without a network feature.
+With Agave 4.1.2's `solana-test-validator` on your PATH, run the integration script
+in a dedicated scratch directory.
+
+```bash
+rtk proxy anchor build
+(
+  cd ccip
+  rtk cargo build-sbf --manifest-path programs/burnmint-token-pool/Cargo.toml \
+    --arch v3 --tools-version v1.57 --sbf-out-dir target/deploy -- --locked
+)
+rtk proxy bash ccip/integration/run.sh "$(mktemp -d)"
+```
+
+The [runner](integration/run.sh) populates the scratch directory with the pinned
+Chainlink checkout, verified release artifacts and a Go build cache. It uses Go
+1.27.1 and can fetch that version on Apple Silicon. Reuse the same directory to
+keep the downloads and caches between runs.
+
+`TestOnReBridge` uses the pinned CCIP 2.1.1 Router and OffRamp with onreapp and the custom
+BurnMint pool on native `solana-test-validator`. The test uses the v2 ramp entry points
+and pool interface 1 (`NoResolution`), with the OnRe accounts in the registered pool ALT.
+The receive case submits a synthetic EVM message signed with the local verifier fixture.
+Both cases run with the native validator alone, without Anvil, Surfpool, Docker or a DON.
+Both cases check that BUFFER accrual runs before the bridge mint or burn, then compare
+the receiver or sender balance, mint supply, BUFFER supply baseline and circulating supply
+against the confirmed transaction. Successful local runs used 345,582–396,582 compute
+units for the Router burn and 263,028–309,531 for the OffRamp mint. These are sample
+measurements, and fresh fixture keys can change them. Verbose output records transaction
+sizes, compute units and signatures. [Integration test](integration/onre_bridge_test.go)
+
+The fixture also adds three verifier accounts to the local OffRamp ALT so the inline
+message and its verification data fit in one transaction. The original fixture exceeded
+Solana's 1,232-byte limit, and the final receive transaction was 1,150 bytes. The
+registered pool ALT supplies the OnRe settlement accounts.
+Use section 4 to verify transaction packing, compute budgets and relay on the public 1.6 lanes.
 
 **EVM-only simulator.** The 17 smoke tests passed in [Chainlink Local v0.3.1](https://github.com/smartcontractkit/chainlink-local/tree/v0.3.1).
 Run in a separate checkout with Foundry. Add `--offline` if solc 0.8.24 is already cached.

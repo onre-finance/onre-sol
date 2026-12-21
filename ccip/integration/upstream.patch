@@ -1,0 +1,48 @@
+diff --git a/contracts/Anchor.toml b/contracts/Anchor.toml
+index bccecb5..bd1f935 100644
+--- a/contracts/Anchor.toml
++++ b/contracts/Anchor.toml
+@@ -10,0 +11 @@ resolution = true
++onreapp = "onreuGhHHgVzMWSkj2oQDLDtvvGvoepBPkqyaubFcwe"
+@@ -29,2 +29,0 @@ lombard_token_pool = "Lomb8TTCwJKEhZrJ1J8UbsCRjNSf7NNQUEr4qo3dkSk"
+-mock_lombard_bridge = "Lomva5kTftuXE8992qRufkaeq3XrXV47qv3C1W9xW6Z"
+-mock_lombard_mailbox = "Lomsq4ZNkZQGysC1pQc2NqNiAbXQm6C8nLmKcUoESEA"
+diff --git a/contracts/tests/testutils/anchor.go b/contracts/tests/testutils/anchor.go
+index 1e2bec1..4056cd5 100644
+--- a/contracts/tests/testutils/anchor.go
++++ b/contracts/tests/testutils/anchor.go
+@@ -20,2 +19,0 @@ import (
+-	"github.com/smartcontractkit/chainlink-testing-framework/framework/components/blockchain"
+-
+@@ -49 +46,0 @@ type validatorAccountFile struct {
+-// CTF mounts dir at /programs in the validator container.
+@@ -63 +60 @@ func preloadAccountFlags(t *testing.T, dir string, accounts []PreloadedAccount)
+-		flags = append(flags, "--account", f.Pubkey, "/programs/"+name)
++		flags = append(flags, "--account", f.Pubkey, filepath.Join(dir, name))
+@@ -68 +65 @@ func preloadAccountFlags(t *testing.T, dir string, accounts []PreloadedAccount)
+-// DeployAllPrograms starts a local Solana validator via CTF Docker with all
++// DeployAllPrograms starts a native local Solana validator with all
+@@ -78,2 +74,0 @@ func startValidator(t *testing.T, pathToAnchorConfig string, admin solana.Privat
+-	ctx := t.Context()
+-
+@@ -81,19 +76 @@ func startValidator(t *testing.T, pathToAnchorConfig string, admin solana.Privat
+-
+-	net, err := NewLocalValidator(ctx, &blockchain.Input{
+-		ContractsDir:             contractsDir,
+-		PublicKey:                admin.PublicKey().String(),
+-		SolanaPrograms:           programs,
+-		DockerCmdParamsOverrides: preloadAccountFlags(t, contractsDir, accounts),
+-	})
+-	require.NoError(t, err)
+-	t.Cleanup(func() {
+-		if net.Container != nil {
+-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+-			defer cancel()
+-			if err := net.Container.Terminate(cleanupCtx); err != nil {
+-				t.Logf("warning: failed to terminate container: %v", err)
+-			}
+-		}
+-	})
+-
+-	return net.Nodes[0].ExternalHTTPUrl
++	return startNativeValidator(t, programs, contractsDir, admin, accounts)
