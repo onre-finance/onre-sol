@@ -32,7 +32,26 @@ import (
 
 const onreBridgeAmount = 1_000_000_000
 
+type submitOnreBridge func(*testing.T, onreSnapshot, ccip.ResolveAccountsResult, ...solana.Instruction) *rpc.GetTransactionResult
+
 func TestOnReBridge(t *testing.T) {
+	env, fixture, pool := newOnreBridge(t, onreInitialUserFunds)
+	registerOnrePool(t, env, fixture, &pool, config.EVMToken0AddressBytes, config.EVMRemotePoolAddressBytesTrim)
+	submit := prepareOnreBridge(t, env, pool)
+	t.Run("router v2 burns after settlement", func(t *testing.T) {
+		sendOnreBridge(t, env, fixture, pool, submit, env.ValidEvmRawReceiverAddress[:], config.EVMToken0AddressBytes[12:])
+	})
+	t.Run("offramp v2 mints through multisig after settlement", func(t *testing.T) {
+		extraData := tokens.ToBigEndianU256(onreMintDecimals)
+		message := testutils.MinimalMessageV1(config.EvmChainSelector)
+		encoded := onreInboundMessage(t, message, pool.Mint, testutils.User.PublicKey(),
+			config.EVMRemotePoolAddressBytes, config.EVMToken0AddressBytes, extraData[:], onreBridgeAmount)
+		receiveOnreBridge(t, env, fixture, pool, submit, encoded)
+	})
+}
+
+func newOnreBridge(t *testing.T, userFunds uint64) (*testutils.TestEnv, *onreFixture, tokens.TokenPool) {
+	t.Helper()
 	env := testutils.NewTestEnv(t).WithTrafficConfig().Build()
 	env.SetOnrampLookupTable()
 	ctx := env.Ctx()
@@ -44,8 +63,14 @@ func TestOnReBridge(t *testing.T) {
 	mint := solana.NewWallet().PrivateKey
 	pool, err := tokens.NewTokenPool(config.SPLTokenProgram, config.CcipBurnMintTokenPoolProgram, mint.PublicKey())
 	require.NoError(t, err)
-	fixture := newOnreFixture(t, ctx, env.Client, user, mint, pool)
-	registerOnrePool(t, env, fixture, &pool)
+	fixture := newOnreFixture(t, ctx, env.Client, user, mint, pool, userFunds)
+	return env, fixture, pool
+}
+
+func prepareOnreBridge(t *testing.T, env *testutils.TestEnv, pool tokens.TokenPool) submitOnreBridge {
+	t.Helper()
+	ctx := env.Ctx()
+	user := testutils.User
 
 	// Build() initializes the verifier lane on the outbound path. Add its inbound signers.
 	signerConfig, err := ccip.ResolveCVSetSignerConfigAccounts(ctx, env.Client, config.CommitteeVerifierProgram,
@@ -57,7 +82,7 @@ func TestOnReBridge(t *testing.T) {
 	require.NoError(t, err)
 	testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{signerConfig.Ix}, testutils.Admin, config.DefaultCommitment)
 
-	submit := func(t *testing.T, before onreSnapshot, resolved ccip.ResolveAccountsResult, instructions ...solana.Instruction) *rpc.GetTransactionResult {
+	return func(t *testing.T, before onreSnapshot, resolved ccip.ResolveAccountsResult, instructions ...solana.Instruction) *rpc.GetTransactionResult {
 		t.Helper()
 		// The registry and the two upstream resolvers must provide the settlement accounts.
 		require.Contains(t, resolved.LookupTables, pool.PoolLookupTable)
@@ -75,84 +100,95 @@ func TestOnReBridge(t *testing.T) {
 		instructions = append(instructions, resolved.Ix)
 		return testutils.SendAndConfirmWithLookupTables(ctx, t, env.Client, instructions, user, config.DefaultCommitment, lookupTables, common.AddComputeUnitLimit(600_000))
 	}
-
-	t.Run("router v2 burns after settlement", func(t *testing.T) {
-		message := ccip_router.Svm2AnyMessage{
-			FeeToken: env.WSOL.Mint,
-			Receiver: env.ValidEvmRawReceiverAddress[:],
-			TokenAmounts: []ccip_router.SvmTokenAmount{
-				{Token: pool.Mint, Amount: onreBridgeAmount},
-			},
-		}
-		resolved, err := ccip.ResolveCcipSendV2Accounts(ctx, env.Client, config.CcipRouterProgram,
-			config.EvmChainSelector, message, user.PublicKey(), logger.Test(t))
-		require.NoError(t, err)
-		approval, err := tokens.TokenApproveChecked(onreBridgeAmount, onreMintDecimals, pool.Program,
-			fixture.UserTokenAccount, pool.Mint, config.BillingSignerPDA, user.PublicKey(), nil)
-		require.NoError(t, err)
-
-		before := fixture.snapshot(t, ctx, env.Client)
-		result := submit(t, before, resolved, approval)
-		event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Burned)
-		require.NoError(t, err)
-		require.Equal(t, pool.Mint, event.Mint)
-		require.Equal(t, pool.RouterSigner, event.Sender)
-		require.Equal(t, uint64(onreBridgeAmount), event.Amount)
-
-		tx, err := result.Transaction.GetTransaction()
-		require.NoError(t, err)
-		sent, err := common.ExtractCPIEvent(tx, result.Meta, config.CcipRouterProgram, ccip_router.ParseEvent_CcipMessageSentV2)
-		require.NoError(t, err)
-		require.NotEmpty(t, sent.EncodedMessage)
-		decoded, err := protocol.DecodeMessage(sent.EncodedMessage)
-		require.NoError(t, err)
-		require.Equal(t, protocol.ChainSelector(config.EvmChainSelector), decoded.DestChainSelector)
-		require.Equal(t, message.Receiver, []byte(decoded.Receiver))
-		transfer := decoded.TokenTransfer
-		require.NotNil(t, transfer)
-		require.Equal(t, uint8(1), transfer.Version)
-		require.Equal(t, big.NewInt(onreBridgeAmount), transfer.Amount)
-		require.Equal(t, pool.PoolConfig.Bytes(), []byte(transfer.SourcePoolAddress))
-		require.Equal(t, pool.Mint.Bytes(), []byte(transfer.SourceTokenAddress))
-		// The v2 EVM lane trims the ABI-padded token address to its 20-byte protocol width.
-		require.Equal(t, config.EVMToken0AddressBytes[12:], []byte(transfer.DestTokenAddress))
-		require.Equal(t, message.Receiver, []byte(transfer.TokenReceiver))
-		decimals := tokens.ToBigEndianU256(onreMintDecimals)
-		require.Equal(t, decimals[:], []byte(transfer.ExtraData))
-
-		assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client),
-			config.CcipRouterProgram, "LockOrBurnTokens", token.Instruction_Burn, -onreBridgeAmount)
-		require.Zero(t, env.GetBalance(pool.PoolTokenAccount))
-	})
-
-	t.Run("offramp v2 mints through multisig after settlement", func(t *testing.T) {
-		encoded := onreInboundMessage(t, pool.Mint, user.PublicKey())
-		messageID := [32]byte(eth.Keccak256(encoded))
-		verification, err := testutils.SignCommitteeVerifierMessage(messageID, env.Signers, 1)
-		require.NoError(t, err)
-		inputs := ccip_offramp.ExecutionInputsV2{
-			EncodedMessage:  encoded,
-			Ccvs:            []solana.PublicKey{config.CommitteeVerifierProgram},
-			VerifierResults: [][]byte{verification},
-		}
-		resolved, err := ccip.ResolveExecAccounts(ctx, env.Client, config.CcipOfframpProgram, inputs, user.PublicKey(), logger.Test(t))
-		require.NoError(t, err)
-
-		before := fixture.snapshot(t, ctx, env.Client)
-		result := submit(t, before, resolved)
-		event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Minted)
-		require.NoError(t, err)
-		require.Equal(t, pool.Mint, event.Mint)
-		require.Equal(t, pool.PoolSigner, event.Sender)
-		require.Equal(t, user.PublicKey(), event.Recipient)
-		require.Equal(t, uint64(onreBridgeAmount), event.Amount)
-
-		assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client),
-			config.CcipOfframpProgram, "ReleaseOrMintTokens", token.Instruction_MintTo, onreBridgeAmount)
-	})
 }
 
-func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool *tokens.TokenPool) {
+func sendOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool tokens.TokenPool,
+	submit submitOnreBridge, receiver, destToken []byte) (*protocol.Message, []byte) {
+	t.Helper()
+	ctx := env.Ctx()
+	user := testutils.User
+	message := ccip_router.Svm2AnyMessage{
+		FeeToken: env.WSOL.Mint,
+		Receiver: receiver,
+		TokenAmounts: []ccip_router.SvmTokenAmount{
+			{Token: pool.Mint, Amount: onreBridgeAmount},
+		},
+	}
+	resolved, err := ccip.ResolveCcipSendV2Accounts(ctx, env.Client, config.CcipRouterProgram,
+		config.EvmChainSelector, message, user.PublicKey(), logger.Test(t))
+	require.NoError(t, err)
+	approval, err := tokens.TokenApproveChecked(onreBridgeAmount, onreMintDecimals, pool.Program,
+		fixture.UserTokenAccount, pool.Mint, config.BillingSignerPDA, user.PublicKey(), nil)
+	require.NoError(t, err)
+
+	before := fixture.snapshot(t, ctx, env.Client)
+	result := submit(t, before, resolved, approval)
+	event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Burned)
+	require.NoError(t, err)
+	require.Equal(t, pool.Mint, event.Mint)
+	require.Equal(t, pool.RouterSigner, event.Sender)
+	require.Equal(t, uint64(onreBridgeAmount), event.Amount)
+
+	tx, err := result.Transaction.GetTransaction()
+	require.NoError(t, err)
+	sent, err := common.ExtractCPIEvent(tx, result.Meta, config.CcipRouterProgram, ccip_router.ParseEvent_CcipMessageSentV2)
+	require.NoError(t, err)
+	require.NotEmpty(t, sent.EncodedMessage)
+	decoded, err := protocol.DecodeMessage(sent.EncodedMessage)
+	require.NoError(t, err)
+	require.Equal(t, protocol.ChainSelector(config.SvmChainSelector), decoded.SourceChainSelector)
+	require.Equal(t, user.PublicKey().Bytes(), []byte(decoded.Sender))
+	require.Equal(t, protocol.ChainSelector(config.EvmChainSelector), decoded.DestChainSelector)
+	require.Equal(t, message.Receiver, []byte(decoded.Receiver))
+	transfer := decoded.TokenTransfer
+	require.NotNil(t, transfer)
+	require.Equal(t, uint8(1), transfer.Version)
+	require.Equal(t, big.NewInt(onreBridgeAmount), transfer.Amount)
+	require.Equal(t, pool.PoolConfig.Bytes(), []byte(transfer.SourcePoolAddress))
+	require.Equal(t, pool.Mint.Bytes(), []byte(transfer.SourceTokenAddress))
+	// The v2 EVM lane trims the ABI-padded token address to its 20-byte protocol width.
+	require.Equal(t, destToken, []byte(transfer.DestTokenAddress))
+	require.Equal(t, message.Receiver, []byte(transfer.TokenReceiver))
+	decimals := tokens.ToBigEndianU256(onreMintDecimals)
+	require.Equal(t, decimals[:], []byte(transfer.ExtraData))
+
+	assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client),
+		config.CcipRouterProgram, "LockOrBurnTokens", token.Instruction_Burn, -onreBridgeAmount)
+	require.Zero(t, env.GetBalance(pool.PoolTokenAccount))
+	require.Equal(t, eth.Keccak256(sent.EncodedMessage), sent.MessageId[:], "Router event message ID")
+	return decoded, sent.MessageId[:]
+}
+
+func receiveOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool tokens.TokenPool,
+	submit submitOnreBridge, encoded []byte) {
+	t.Helper()
+	ctx := env.Ctx()
+	user := testutils.User
+	messageID := [32]byte(eth.Keccak256(encoded))
+	verification, err := testutils.SignCommitteeVerifierMessage(messageID, env.Signers, 1)
+	require.NoError(t, err)
+	inputs := ccip_offramp.ExecutionInputsV2{
+		EncodedMessage:  encoded,
+		Ccvs:            []solana.PublicKey{config.CommitteeVerifierProgram},
+		VerifierResults: [][]byte{verification},
+	}
+	resolved, err := ccip.ResolveExecAccounts(ctx, env.Client, config.CcipOfframpProgram, inputs, user.PublicKey(), logger.Test(t))
+	require.NoError(t, err)
+
+	before := fixture.snapshot(t, ctx, env.Client)
+	result := submit(t, before, resolved)
+	event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Minted)
+	require.NoError(t, err)
+	require.Equal(t, pool.Mint, event.Mint)
+	require.Equal(t, pool.PoolSigner, event.Sender)
+	require.Equal(t, user.PublicKey(), event.Recipient)
+	require.Equal(t, uint64(onreBridgeAmount), event.Amount)
+
+	assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client),
+		config.CcipOfframpProgram, "ReleaseOrMintTokens", token.Instruction_MintTo, onreBridgeAmount)
+}
+
+func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool *tokens.TokenPool, remoteToken, remotePool []byte) {
 	t.Helper()
 	ctx := env.Ctx()
 	admin := testutils.Admin
@@ -169,12 +205,12 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 
 	initRemote, err := burnmint_token_pool.NewInitChainRemoteConfigInstruction(selector, pool.Mint,
 		burnmint_token_pool.RemoteConfig{
-			TokenAddress: burnmint_token_pool.RemoteAddress{Address: config.EVMToken0AddressBytes},
+			TokenAddress: burnmint_token_pool.RemoteAddress{Address: remoteToken},
 			Decimals:     onreMintDecimals,
 		}, pool.PoolConfig, pool.Chain[selector], admin.PublicKey(), solana.SystemProgramID)
 	require.NoError(t, err)
 	appendRemote, err := burnmint_token_pool.NewAppendRemotePoolAddressesInstruction(selector, pool.Mint,
-		[]burnmint_token_pool.RemoteAddress{{Address: config.EVMRemotePoolAddressBytesTrim}},
+		[]burnmint_token_pool.RemoteAddress{{Address: remotePool}},
 		pool.PoolConfig, pool.Chain[selector], admin.PublicKey(), solana.SystemProgramID)
 	require.NoError(t, err)
 	testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{initPool, createPoolATA, initRemote, appendRemote}, admin, config.DefaultCommitment)
@@ -214,18 +250,15 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 		registryAdmin, config.DefaultCommitment, common.AddSigners(admin))
 }
 
-func onreInboundMessage(t *testing.T, mint, receiver solana.PublicKey) []byte {
+func onreInboundMessage(t *testing.T, message protocol.Message, mint, receiver solana.PublicKey,
+	sourcePool, sourceToken, extraData []byte, amount uint64) []byte {
 	t.Helper()
-	sourcePool := config.EVMRemotePoolAddressBytes
-	sourceToken := config.EVMToken0AddressBytes
-	extraData := tokens.ToBigEndianU256(onreMintDecimals)
 	destArgs := ccip.SVMExecutorArgs{SvmDestBlob: ccip_common.SvmDestBlob{
 		UseAta: ccip_common.SvmTokenReceiverUsage_DeriveAtaDontCreate,
 	}}
 	destBlob, err := destArgs.BorshEncode()
 	require.NoError(t, err)
 
-	message := testutils.MinimalMessageV1(config.EvmChainSelector)
 	message.Receiver = solana.PublicKey{}.Bytes()
 	message.Data = nil
 	message.DataLength = 0
@@ -234,7 +267,7 @@ func onreInboundMessage(t *testing.T, mint, receiver solana.PublicKey) []byte {
 	message.DestBlobLength = uint16(len(destBlob))
 	message.TokenTransfer = &protocol.TokenTransfer{
 		Version:                  1,
-		Amount:                   big.NewInt(onreBridgeAmount),
+		Amount:                   new(big.Int).SetUint64(amount),
 		SourcePoolAddress:        sourcePool,
 		SourcePoolAddressLength:  uint8(len(sourcePool)),
 		SourceTokenAddress:       sourceToken,

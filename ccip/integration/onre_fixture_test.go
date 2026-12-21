@@ -32,7 +32,7 @@ type onreFixture struct {
 	legacyStats, supplyExclusions        solana.PublicKey
 }
 
-func newOnreFixture(t *testing.T, ctx context.Context, client *rpc.Client, payer, mint solana.PrivateKey, pool tokens.TokenPool) *onreFixture {
+func newOnreFixture(t *testing.T, ctx context.Context, client *rpc.Client, payer, mint solana.PrivateKey, pool tokens.TokenPool, userFunds uint64) *onreFixture {
 	t.Helper()
 	admin := testutils.Admin
 	boss := admin.PublicKey()
@@ -68,7 +68,7 @@ func newOnreFixture(t *testing.T, ctx context.Context, client *rpc.Client, payer
 	require.NoError(t, err)
 	userAtaIx, userAta := ata(payer.PublicKey())
 	excludedAtaIx, excludedAta := ata(boss)
-	userFunding, err := tokens.MintTo(onreInitialUserFunds, tokenProgram, mintKey, userAta, boss)
+	userFunding, err := tokens.MintTo(userFunds, tokenProgram, mintKey, userAta, boss)
 	require.NoError(t, err)
 	excludedFunding, err := tokens.MintTo(onreExcludedFunds, tokenProgram, mintKey, excludedAta, boss)
 	require.NoError(t, err)

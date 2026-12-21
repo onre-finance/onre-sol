@@ -15,7 +15,7 @@ diff against the audited upstream program small. `base-token-pool`, `rmn_remote`
 `Cargo.lock` started as upstream's.
 
 Follow the [testnet rollout checklist](DEVNET.md) for Base Sepolia ↔ Solana devnet-test.
-See [focused Solana CCIP integration](DEVNET.md#focused-solana-ccip-integration) for the local validator test.
+See the [local Base Sepolia fork round trip](DEVNET.md#local-base-sepolia-fork-round-trip) for the two-chain integration test.
 
 ## Diff against upstream
 

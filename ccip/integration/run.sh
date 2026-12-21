@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 ]]; then
-    echo "Usage: $0 <scratch-directory>" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $2 != --roundtrip ) ]]; then
+    echo "Usage: $0 <scratch-directory> [--roundtrip]" >&2
     exit 2
 fi
 
@@ -16,6 +16,10 @@ upstream_repo=https://github.com/smartcontractkit/chainlink-ccip-solana
 
 if [[ "$(solana-test-validator --version)" != "solana-test-validator 4.1.2 "* ]]; then
     echo "Agave solana-test-validator 4.1.2 is required" >&2
+    exit 1
+fi
+if [[ ${2:-} == --roundtrip ]] && ! command -v anvil >/dev/null; then
+    echo "Anvil is required for --roundtrip" >&2
     exit 1
 fi
 
@@ -78,7 +82,21 @@ for patch in "$integration_dir/upstream.patch" "$integration_dir/recent-slot.pat
     fi
 done
 cp "$integration_dir/native_validator.go.overlay" "$upstream/contracts/tests/testutils/onre_native_validator.go"
-cp "$integration_dir/onre_bridge_test.go" "$integration_dir/onre_fixture_test.go" "$upstream/contracts/tests/ccip/"
+test_dir="$upstream/contracts/tests/ccip"
+cp "$integration_dir/onre_bridge_test.go" "$integration_dir/onre_fixture_test.go" "$test_dir/"
+
+test_name=TestOnReBridge
+roundtrip_files=(anvil_test.go base_send_test.go base_receive_test.go roundtrip_test.go)
+if [[ ${2:-} == --roundtrip ]]; then
+    test_name=TestOnReRoundTrip
+    for file in "${roundtrip_files[@]}"; do
+        cp "$integration_dir/$file" "$test_dir/"
+    done
+else
+    for file in "${roundtrip_files[@]}"; do
+        rm -f "$test_dir/$file"
+    done
+fi
 
 cd "$upstream"
-exec "$go_bin" test -count=1 -p 1 -v ./contracts/tests/ccip -run '^TestOnReBridge$'
+exec "$go_bin" test -count=1 -p 1 -v ./contracts/tests/ccip -run "^${test_name}\$"

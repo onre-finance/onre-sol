@@ -114,6 +114,38 @@ Solana's 1,232-byte limit, and the final receive transaction was 1,150 bytes. Th
 registered pool ALT supplies the OnRe settlement accounts.
 Use section 4 to verify transaction packing, compute budgets and relay on the public 1.6 lanes.
 
+### Local Base Sepolia fork round trip
+
+Build both local Solana artifacts as above and put Foundry Anvil 1.10.1 on your PATH.
+The runner uses the same Agave 4.1.2 and Go 1.27.1 setup as the standalone Solana test.
+
+```bash
+rtk proxy bash ccip/integration/run.sh "$(mktemp -d)" --roundtrip
+```
+
+Anvil forks Base Sepolia at block `74698000` via `https://base-sepolia-rpc.publicnode.com`.
+Set `CCIP_BASE_SEPOLIA_RPC_URL` to an archive RPC that serves the pinned block if
+needed. Use `CCIP_BASE_SEPOLIA_FORK_BLOCK` to select a different compatible block.
+The runner uses a fresh loopback port for Anvil and stops it when the test ends.
+The upstream RPC serves fork reads, and all transaction submissions go to the
+local nodes using fixture signers or fork account impersonation.
+
+`TestOnReRoundTrip` sends 1 mONyc to an existing Solana ATA and back in a token-only
+round trip. It uses the deployed mONyc, OnRe Diamond and Base Router state on the
+fork with a locally deployed and registered BurnMint pool. The fork funds the Base
+sender through a temporary mint role and revokes that role before the send.
+The test translates the Base CCIP receipt from the 1.6 source format to the local
+Solana 2.1.1 verifier envelope. On return it uses the Solana Router event to build
+an OCR report for a separate 1.6 OffRamp on the fork, with local test oracle signers
+and an execution transmitter. The return fixture uses no RMN blessing and assumes
+a destination pool gas budget of 1,000,000. The test drives the Solana pool's BUFFER
+settlement and the EVM pool's mONyc burn and mint through the controller.
+[Round-trip test](integration/roundtrip_test.go)
+
+The local relay maps fixture selectors and ramps and computes the destination-format
+message ID. Section 4 covers the public 1.6 lanes, including deployed
+configuration, DON delivery, and destination transaction budgets.
+
 **EVM-only simulator.** The 17 smoke tests passed in [Chainlink Local v0.3.1](https://github.com/smartcontractkit/chainlink-local/tree/v0.3.1).
 Run in a separate checkout with Foundry. Add `--offline` if solc 0.8.24 is already cached.
 
