@@ -14,6 +14,8 @@ diff against the audited upstream program small. `base-token-pool`, `rmn_remote`
 `ccip_common` and `build_commit` are git dependencies pinned to the same commit, and
 `Cargo.lock` started as upstream's.
 
+Follow the [testnet rollout checklist](DEVNET.md) for Base Sepolia ↔ Solana devnet-test.
+
 ## Diff against upstream
 
 - `src/onre.rs` (new): `settle_buffer`, a CPI to onreapp's
