@@ -103,7 +103,7 @@ func prepareOnreBridge(t *testing.T, env *testutils.TestEnv, pool tokens.TokenPo
 }
 
 func sendOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool tokens.TokenPool,
-	submit submitOnreBridge, receiver, destToken []byte) (*protocol.Message, []byte) {
+	submit submitOnreBridge, receiver, destToken []byte) (*protocol.Message, []byte, [32]byte) {
 	t.Helper()
 	ctx := env.Ctx()
 	user := testutils.User
@@ -156,11 +156,11 @@ func sendOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, 
 		config.CcipRouterProgram, "LockOrBurnTokens", token.Instruction_Burn, -onreBridgeAmount)
 	require.Zero(t, env.GetBalance(pool.PoolTokenAccount))
 	require.Equal(t, eth.Keccak256(sent.EncodedMessage), sent.MessageId[:], "Router event message ID")
-	return decoded, sent.MessageId[:]
+	return decoded, sent.EncodedMessage, sent.MessageId
 }
 
 func receiveOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool tokens.TokenPool,
-	submit submitOnreBridge, encoded []byte) {
+	submit submitOnreBridge, encoded []byte) *rpc.GetTransactionResult {
 	t.Helper()
 	ctx := env.Ctx()
 	user := testutils.User
@@ -186,6 +186,7 @@ func receiveOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixtur
 
 	assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client),
 		config.CcipOfframpProgram, "ReleaseOrMintTokens", token.Instruction_MintTo, onreBridgeAmount)
+	return result
 }
 
 func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool *tokens.TokenPool, remoteToken, remotePool []byte) {
@@ -248,6 +249,16 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 	require.NoError(t, err)
 	testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{propose, accept, setPool, setInterface},
 		registryAdmin, config.DefaultCommitment, common.AddSigners(admin))
+}
+
+func onreEVMAddress(t *testing.T, address []byte) []byte {
+	t.Helper()
+	if len(address) == 32 {
+		require.Equal(t, make([]byte, 12), address[:12])
+		address = address[12:]
+	}
+	require.Len(t, address, 20)
+	return address
 }
 
 func onreInboundMessage(t *testing.T, message protocol.Message, mint, receiver solana.PublicKey,

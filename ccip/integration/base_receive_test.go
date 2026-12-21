@@ -256,10 +256,7 @@ func assertBaseReceiveEvents(t *testing.T, ramp *offramp.OffRamp, pool *poolbind
 	t.Helper()
 	token := message.TokenAmounts[0].DestTokenAddress
 	amount := message.TokenAmounts[0].Amount
-	changeTopic := crypto.Keccak256Hash([]byte("BufferSupplyChangeRecorded(address,bool,uint256,uint256,uint256)"))
-	transferTopic := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
-	var bufferChange, bridgeMint, poolMint, executed bool
-	var accrued *big.Int
+	var poolMint, executed bool
 	for _, log := range receipt.Logs {
 		if log.Address == ramp.Address() {
 			if event, err := ramp.ParseExecutionStateChanged(*log); err == nil {
@@ -281,6 +278,18 @@ func assertBaseReceiveEvents(t *testing.T, ramp *offramp.OffRamp, pool *poolbind
 				poolMint = true
 			}
 		}
+	}
+	require.True(t, poolMint && executed, "missing events: pool=%t execution=%t", poolMint, executed)
+	return assertReceiveBufferEvents(t, receipt, token, controller, message.Receiver, amount, before)
+}
+
+func assertReceiveBufferEvents(t *testing.T, receipt *types.Receipt, token, controller, receiver common.Address, amount *big.Int, before baseReceiveBalances) *big.Int {
+	t.Helper()
+	changeTopic := crypto.Keccak256Hash([]byte("BufferSupplyChangeRecorded(address,bool,uint256,uint256,uint256)"))
+	transferTopic := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	var bufferChange, bridgeMint bool
+	var accrued *big.Int
+	for _, log := range receipt.Logs {
 		if log.Address == controller && len(log.Topics) == 2 && log.Topics[0] == baseAccrualTopic {
 			require.Equal(t, token, common.BytesToAddress(log.Topics[1][:]))
 			require.Len(t, log.Data, 12*32)
@@ -299,12 +308,12 @@ func assertBaseReceiveEvents(t *testing.T, ramp *offramp.OffRamp, pool *poolbind
 			bufferChange = true
 		}
 		if log.Address == token && len(log.Topics) == 3 && log.Topics[0] == transferTopic &&
-			log.Topics[1] == (common.Hash{}) && common.BytesToAddress(log.Topics[2][:]) == message.Receiver {
+			log.Topics[1] == (common.Hash{}) && common.BytesToAddress(log.Topics[2][:]) == receiver {
 			require.True(t, bufferChange, "BUFFER callback must precede bridge mint")
 			require.Equal(t, amount, new(big.Int).SetBytes(log.Data))
 			bridgeMint = true
 		}
 	}
-	require.True(t, bufferChange && bridgeMint && poolMint && executed, "missing events: BUFFER=%t token=%t pool=%t execution=%t", bufferChange, bridgeMint, poolMint, executed)
+	require.True(t, bufferChange && bridgeMint, "missing events: BUFFER=%t token=%t", bufferChange, bridgeMint)
 	return accrued
 }

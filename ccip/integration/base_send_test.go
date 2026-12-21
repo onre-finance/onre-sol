@@ -49,11 +49,16 @@ type baseFork struct {
 
 func baseLogin(t *testing.T, rpcURL string) *baseFork {
 	t.Helper()
+	return evmForkLogin(t, rpcURL, 84532)
+}
+
+func evmForkLogin(t *testing.T, rpcURL string, chain uint64) *baseFork {
+	t.Helper()
 	endpoint, err := url.Parse(rpcURL)
 	require.NoError(t, err)
 	require.Equal(t, "http", endpoint.Scheme)
 	require.Nil(t, endpoint.User)
-	require.True(t, net.ParseIP(endpoint.Hostname()).IsLoopback(), "Base fork RPC must be on loopback")
+	require.True(t, net.ParseIP(endpoint.Hostname()).IsLoopback(), "EVM fork RPC must be on loopback")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	t.Cleanup(cancel)
 	client, err := rpc.DialOptions(ctx, rpcURL, rpc.WithHTTPClient(&http.Client{
@@ -67,7 +72,7 @@ func baseLogin(t *testing.T, rpcURL string) *baseFork {
 	require.Contains(t, version, "anvil")
 	chainID, err := fork.eth.ChainID(ctx)
 	require.NoError(t, err)
-	require.Equal(t, int64(84532), chainID.Int64())
+	require.Equal(t, new(big.Int).SetUint64(chain), chainID)
 	return fork
 }
 
@@ -80,7 +85,7 @@ func (f *baseFork) impersonate(account common.Address) {
 func (f *baseFork) tx(from common.Address, to *common.Address, data []byte, value *big.Int) *types.Receipt {
 	f.t.Helper()
 	gas, err := f.eth.EstimateGas(f.ctx, ethereum.CallMsg{From: from, To: to, Data: data, Value: value})
-	require.NoError(f.t, err, "estimate Base transaction from %s to %v (calldata %.8x)", from, to, data)
+	require.NoError(f.t, err, "estimate EVM transaction from %s to %v (calldata %.8x)", from, to, data)
 	args := map[string]any{"from": from, "data": hexutil.Bytes(data), "gas": hexutil.Uint64(gas + gas/4)}
 	if to != nil {
 		args["to"] = *to
@@ -89,17 +94,17 @@ func (f *baseFork) tx(from common.Address, to *common.Address, data []byte, valu
 		args["value"] = (*hexutil.Big)(value)
 	}
 	var hash common.Hash
-	require.NoError(f.t, f.rpc.CallContext(f.ctx, &hash, "eth_sendTransaction", args), "send Base transaction from %s to %v", from, to)
+	require.NoError(f.t, f.rpc.CallContext(f.ctx, &hash, "eth_sendTransaction", args), "send EVM transaction from %s to %v", from, to)
 	receipt, err := bind.WaitMinedHash(f.ctx, f.eth, hash)
 	require.NoError(f.t, err)
-	require.Equal(f.t, types.ReceiptStatusSuccessful, receipt.Status, "Base transaction %s", hash)
+	require.Equal(f.t, types.ReceiptStatusSuccessful, receipt.Status, "EVM transaction %s", hash)
 	return receipt
 }
 
 func (f *baseFork) call(to common.Address, data []byte) []byte {
 	f.t.Helper()
 	out, err := f.eth.CallContract(f.ctx, ethereum.CallMsg{To: &to, Data: data}, nil)
-	require.NoError(f.t, err, "Base call to %s (calldata %.8x)", to, data)
+	require.NoError(f.t, err, "EVM call to %s (calldata %.8x)", to, data)
 	return out
 }
 
@@ -123,7 +128,7 @@ func (f *baseFork) buffer(token, controller common.Address) (*big.Int, uint64) {
 	f.t.Helper()
 	state := f.call(controller, baseCalldata("getBufferState(address)", token.Bytes()))
 	require.Len(f.t, state, 11*32)
-	require.Equal(f.t, int64(1), new(big.Int).SetBytes(state[10*32:]).Int64(), "initialized Base BUFFER")
+	require.Equal(f.t, int64(1), new(big.Int).SetBytes(state[10*32:]).Int64(), "initialized BUFFER")
 	return new(big.Int).SetBytes(state[3*32 : 4*32]), new(big.Int).SetBytes(state[5*32 : 6*32]).Uint64()
 }
 
@@ -253,7 +258,7 @@ func sendFromBase(t *testing.T, rpcURL string, mint, poolConfig, receiver solana
 	require.NoError(t, err)
 	receipt := f.tx(sender, &router, basePack(t, baseRouterABI.RouterMetaData, "ccipSend", dest, message), fee)
 	require.Zero(t, f.balance(token, sender).Sign(), "Base user debit")
-	assertBaseBurn(t, f, token, controller, pool, receipt, amount, supplyBefore, timestampBefore)
+	assertEVMBurn(t, f, token, controller, pool, receipt, amount, supplyBefore, timestampBefore)
 
 	rampABI, err := baseOnRampABI.OnRampMetaData.GetAbi()
 	require.NoError(t, err)
@@ -295,7 +300,7 @@ func sendFromBase(t *testing.T, rpcURL string, mint, poolConfig, receiver solana
 	}
 }
 
-func assertBaseBurn(t *testing.T, f *baseFork, token, controller, pool common.Address, receipt *types.Receipt, amount, supplyBefore *big.Int, timestampBefore uint64) {
+func assertEVMBurn(t *testing.T, f *baseFork, token, controller, pool common.Address, receipt *types.Receipt, amount, supplyBefore *big.Int, timestampBefore uint64) *big.Int {
 	t.Helper()
 	transferTopic := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
 	bufferTopic := crypto.Keccak256Hash([]byte("BufferSupplyChangeRecorded(address,bool,uint256,uint256,uint256)"))
@@ -336,15 +341,18 @@ func assertBaseBurn(t *testing.T, f *baseFork, token, controller, pool common.Ad
 	require.Equal(t, common.LeftPadBytes(amount.Bytes(), 32), burn.Data, "pool burned exact amount")
 	require.Zero(t, f.balance(token, pool).Sign(), "burn did not leave tokens in the pool")
 	supplyAfter := f.supply(token)
-	expected := new(big.Int).Sub(new(big.Int).Add(supplyBefore, bufferMinted), amount)
-	require.Zero(t, supplyAfter.Cmp(expected), "Base supply including BUFFER mint")
+	settledSupply := new(big.Int).Add(supplyBefore, bufferMinted)
+	require.Zero(t, new(big.Int).SetBytes(buffer.Data[32:64]).Cmp(settledSupply), "BUFFER baseline after settlement and before burn")
+	expected := new(big.Int).Sub(settledSupply, amount)
+	require.Zero(t, supplyAfter.Cmp(expected), "EVM supply including BUFFER mint")
 	previousSupply, timestamp := f.buffer(token, controller)
-	require.Zero(t, previousSupply.Cmp(supplyAfter), "Base BUFFER supply baseline")
-	require.Zero(t, new(big.Int).SetBytes(buffer.Data[64:96]).Cmp(previousSupply), "BASE BUFFER event supply baseline")
-	require.GreaterOrEqual(t, timestamp, timestampBefore, "Base BUFFER timestamp")
+	require.Zero(t, previousSupply.Cmp(supplyAfter), "EVM BUFFER supply baseline")
+	require.Zero(t, new(big.Int).SetBytes(buffer.Data[64:96]).Cmp(previousSupply), "EVM BUFFER event supply baseline")
+	require.GreaterOrEqual(t, timestamp, timestampBefore, "EVM BUFFER timestamp")
 	block, err := f.eth.HeaderByNumber(f.ctx, receipt.BlockNumber)
 	require.NoError(t, err)
 	require.Equal(t, block.Time, timestamp, "BUFFER accrual timestamp")
 	require.Equal(t, timestamp-timestampBefore, new(big.Int).SetBytes(accrual.Data[:32]).Uint64(), "BUFFER accrual interval")
-	t.Logf("Base burn amount=%s bufferMint=%s supply=%s to %s", amount, bufferMinted, supplyBefore, supplyAfter)
+	t.Logf("EVM burn amount=%s bufferMint=%s supply=%s to %s", amount, bufferMinted, supplyBefore, supplyAfter)
+	return bufferMinted
 }

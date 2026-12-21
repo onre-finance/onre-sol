@@ -146,6 +146,41 @@ The local relay maps fixture selectors and ramps and computes the destination-fo
 message ID. Section 4 covers the public 1.6 lanes, including deployed
 configuration, DON delivery, and destination transaction budgets.
 
+### Local Ethereum mainnet fork round trip
+
+Use the same Solana artifacts, Agave, Go and Anvil setup as for the Base Sepolia
+round trip. You can reuse the scratch directory when switching runner modes.
+
+```bash
+rtk proxy bash ccip/integration/run.sh "$(mktemp -d)" --ethereum
+```
+
+`TestOnReEthereumRoundTrip` starts a fresh loopback Anvil fork at Ethereum block
+`26679399` (chain ID `1`) via `https://ethereum-rpc.publicnode.com`. Set
+`CCIP_ETHEREUM_RPC_URL` to an archive RPC serving that block if needed.
+`CCIP_ETHEREUM_FORK_BLOCK` selects a different block with compatible contract state.
+The fork uses the deployed ONyc, OnRe Diamond and CCIP Router, including Ethereum's
+2.0.0 OnRamp `0xc3423F3FB30857D9C14717b119884b1B63d250b7` and OffRamp
+`0x408428bca0e24A25ac8baAc1b70f64AF257717c3`. At the pinned block ONyc has no
+BUFFER controller or registered CCIP pool, and the Diamond's BUFFER for ONyc is
+uninitialized. The fixture initializes and connects the BUFFER, sets a 20% test
+gross APR, and advances the next block timestamp by 60 seconds before each
+Ethereum leg. Both the burn and the mint must show positive BUFFER accrual.
+The fixture also registers a standard
+BurnMintTokenPool 2.0.0, grants it ONyc mint and burn roles, and configures the
+remote Solana mint, pool and rate limits. The sender's temporary funding mint
+role is revoked before the send.
+
+The [round-trip test](integration/eth_roundtrip_test.go) sends 1 ONyc to a local
+Solana token account and back. It submits each source message's original CCIP v2
+bytes and checks the corresponding destination success event against the source
+message ID. The local Solana verifier uses a
+test signer, and the Ethereum fork's CommitteeVerifier is reconfigured with a
+one-signature quorum for the Solana selector. All writes go to loopback Anvil and
+the local Solana validator, with local fixture keys or fork account impersonation.
+The upstream Ethereum RPC serves fork reads. The round trip runs without a public
+DON.
+
 **EVM-only simulator.** The 17 smoke tests passed in [Chainlink Local v0.3.1](https://github.com/smartcontractkit/chainlink-local/tree/v0.3.1).
 Run in a separate checkout with Foundry. Add `--offline` if solc 0.8.24 is already cached.
 

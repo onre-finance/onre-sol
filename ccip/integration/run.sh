@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $2 != --roundtrip ) ]]; then
-    echo "Usage: $0 <scratch-directory> [--roundtrip]" >&2
+mode=${2:-}
+if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $mode != --roundtrip && $mode != --ethereum ) ]]; then
+    echo "Usage: $0 <scratch-directory> [--roundtrip | --ethereum]" >&2
     exit 2
 fi
 
@@ -18,8 +19,8 @@ if [[ "$(solana-test-validator --version)" != "solana-test-validator 4.1.2 "* ]]
     echo "Agave solana-test-validator 4.1.2 is required" >&2
     exit 1
 fi
-if [[ ${2:-} == --roundtrip ]] && ! command -v anvil >/dev/null; then
-    echo "Anvil is required for --roundtrip" >&2
+if [[ -n $mode ]] && ! command -v anvil >/dev/null; then
+    echo "Anvil is required for $mode" >&2
     exit 1
 fi
 
@@ -76,7 +77,14 @@ download "$upstream_repo/releases/download/contracts/v2.1.1/artifacts.tar.gz" "$
 tar -xzf "$scratch_dir/artifacts.tar.gz" -C "$upstream/contracts"
 cp "$pool" "$onre" "$upstream/contracts/target/deploy/"
 
-for patch in "$integration_dir/upstream.patch" "$integration_dir/recent-slot.patch"; do
+ethereum_patch="$integration_dir/ethereum.patch"
+patches=("$integration_dir/upstream.patch" "$integration_dir/recent-slot.patch")
+if [[ $mode == --ethereum ]]; then
+    patches+=("$ethereum_patch")
+elif git -C "$upstream" apply --unidiff-zero --reverse --check "$ethereum_patch" 2>/dev/null; then
+    git -C "$upstream" apply --unidiff-zero --reverse "$ethereum_patch"
+fi
+for patch in "${patches[@]}"; do
     if ! git -C "$upstream" apply --unidiff-zero --reverse --check "$patch" 2>/dev/null; then
         git -C "$upstream" apply --unidiff-zero "$patch"
     fi
@@ -86,17 +94,28 @@ test_dir="$upstream/contracts/tests/ccip"
 cp "$integration_dir/onre_bridge_test.go" "$integration_dir/onre_fixture_test.go" "$test_dir/"
 
 test_name=TestOnReBridge
-roundtrip_files=(anvil_test.go base_send_test.go base_receive_test.go roundtrip_test.go)
-if [[ ${2:-} == --roundtrip ]]; then
-    test_name=TestOnReRoundTrip
-    for file in "${roundtrip_files[@]}"; do
+base_files=(anvil_test.go base_send_test.go base_receive_test.go roundtrip_test.go)
+ethereum_files=(eth_send_test.go eth_receive_test.go eth_roundtrip_test.go)
+if [[ -n $mode ]]; then
+    for file in "${base_files[@]}"; do
         cp "$integration_dir/$file" "$test_dir/"
     done
 else
-    for file in "${roundtrip_files[@]}"; do
+    for file in "${base_files[@]}"; do
         rm -f "$test_dir/$file"
     done
 fi
+case "$mode" in
+    --roundtrip) test_name=TestOnReRoundTrip ;;
+    --ethereum) test_name=TestOnReEthereumRoundTrip ;;
+esac
+for file in "${ethereum_files[@]}"; do
+    if [[ $mode == --ethereum ]]; then
+        cp "$integration_dir/$file" "$test_dir/"
+    else
+        rm -f "$test_dir/$file"
+    fi
+done
 
 cd "$upstream"
 exec "$go_bin" test -count=1 -p 1 -v ./contracts/tests/ccip -run "^${test_name}\$"

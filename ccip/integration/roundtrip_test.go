@@ -61,7 +61,7 @@ func TestOnReRoundTrip(t *testing.T) {
 
 	// Relay the actual Router event in the other direction. sendOnreBridge
 	// verifies the fixture selectors before mapping them to the fork lane.
-	decoded, messageID := sendOnreBridge(t, env, fixture, pool, submit, receiverAddress, tokenAddress)
+	decoded, _, messageID := sendOnreBridge(t, env, fixture, pool, submit, receiverAddress, tokenAddress)
 	require.Zero(t, fixture.snapshot(t, ctx, env.Client).UserBalance)
 	require.Zero(t, env.GetBalance(pool.PoolTokenAccount))
 	require.Equal(t, protocol.SequenceNumber(1), decoded.SequenceNumber)
@@ -70,19 +70,9 @@ func TestOnReRoundTrip(t *testing.T) {
 		Token: transfer.SourceTokenAddress, Pool: transfer.SourcePoolAddress,
 		Sender: decoded.Sender, Receiver: transfer.TokenReceiver,
 		DestToken: transfer.DestTokenAddress, ExtraData: transfer.ExtraData,
-		MessageID: messageID, OnRamp: decoded.OnRampAddress, Amount: transfer.Amount.Uint64(),
+		MessageID: messageID[:], OnRamp: decoded.OnRampAddress, Amount: transfer.Amount.Uint64(),
 		SourceSelector: onreSolanaDevnetSelector, DestSelector: onreBaseSepoliaSelector,
 		Sequence: uint64(decoded.SequenceNumber),
 	}
 	receiveOnBase(t, rpcURL, sent, back)
-}
-
-func onreEVMAddress(t *testing.T, address []byte) []byte {
-	t.Helper()
-	if len(address) == 32 {
-		require.Equal(t, make([]byte, 12), address[:12])
-		address = address[12:]
-	}
-	require.Len(t, address, 20)
-	return address
 }
