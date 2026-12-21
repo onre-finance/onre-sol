@@ -70,9 +70,23 @@ Set each ID to the corresponding binary's declared program ID and select the poo
 build feature that targets `ONREAPP_ID`. Use a fresh ledger path and a throwaway local
 upgrade-authority public key so initialization can be tested later. Allow the validator
 to advance (the smoke test waited for confirmed slot 5), fund a local payer, and simulate
-the version instruction against the loopback RPC. A separate boot also loaded the official
-router and offramp artifacts alongside the OnRe binaries. Pool and router initialization,
-settlement CPI and sends remain to be tested in that fixture. [Chainlink Solana release artifacts](https://github.com/smartcontractkit/chainlink-ccip-solana/releases/tag/contracts%2Fv2.1.1)
+the version instruction against the loopback RPC. With the official release artifacts
+loaded alongside the OnRe pool, version simulations returned `ccip-router 2.1.1`,
+`ccip-offramp 2.1.1` and `burnmint-token-pool 2.1.1-onre.1`. Mint, burn and settlement
+CPI remain untested in this fixture. [Chainlink Solana release artifacts](https://github.com/smartcontractkit/chainlink-ccip-solana/releases/tag/contracts%2Fv2.1.1)
+
+**Focused Solana CCIP integration.** Adapt the pinned Go harness to load onreapp and
+the OnRe pool, initialize the managed mint's BUFFER, configure the mint multisig and
+pool signer as bridge settler, and register the extended ALT. Start with the Router
+`ccip_send_v2` case selecting pool interface 1 (`NoResolution`) and the OffRamp
+`token v1 bnm` case, which executes through a real OffRamp with a synthetic EVM
+message and local verifier keys. These cases exercise v1 pool calls through local
+ramps, including the v2 Router send path. Section 4 covers the public 1.6 lanes.
+This harness uses CTF Docker and Go 1.27.1 without the hybrid Job Distributor.
+Go 1.27.1 was unavailable locally. The release omits two Lombard mock binaries
+expected by the upstream `Anchor.toml`. Build them or omit those entries in an
+isolated focused fixture.
+[Router test](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/tests/ccip/onramp_test.go#L2531) · [OffRamp test](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/tests/ccip/offramp_test.go#L1328)
 
 **EVM-only simulator.** The 17 smoke tests passed in [Chainlink Local v0.3.1](https://github.com/smartcontractkit/chainlink-local/tree/v0.3.1).
 Run in a separate checkout with Foundry. Add `--offline` if solc 0.8.24 is already cached.
