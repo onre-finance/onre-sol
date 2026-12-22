@@ -22,9 +22,13 @@ pub struct ManagedTokenConfig {
     /// mint-authority PDA as one signer. Default means the PDA mints directly. Legacy
     /// instructions always mint directly. See `utils::program_minter`.
     pub mint_multisig: Pubkey,
+    /// Bridge pool signer allowed to settle this mint's BUFFER before every bridge mint
+    /// or burn, e.g. a CCIP pool's `["ccip_tokenpool_signer", mint]` PDA. Default means
+    /// no bridge may settle.
+    pub bridge_settler: Pubkey,
     /// Zeroed space for fields added by later versions, so existing accounts need
     /// no reallocation.
-    pub reserved: [u8; 128],
+    pub reserved: [u8; 96],
 }
 
 /// Optional references, `None` when stored as `Pubkey::default()`.
@@ -34,6 +38,9 @@ impl ManagedTokenConfig {
     }
     pub fn mint_multisig(&self) -> Option<Pubkey> {
         super::optional(self.mint_multisig)
+    }
+    pub fn bridge_settler(&self) -> Option<Pubkey> {
+        super::optional(self.bridge_settler)
     }
     /// `(max_supply, max_mint_amount)` enforced by modular mints.
     pub fn mint_limits(&self) -> (u64, u64) {

@@ -207,11 +207,12 @@ does not match observed supply.
 
 Solana accrues explicitly within OnRe instructions. It supports either direct
 PDA mint authority or a configured 1-of-N SPL multisig containing that PDA.
-Other multisig members, such as a bridge pool, can mint independently. Those
-operations do not automatically call OnRe, accrue BUFFER, enforce OnRe's issuance
-caps, or observe its kill switch. The current accrual path uses stored previous
-supply and then records actual post-accrual supply; it lacks EVM's equivalent
-synchronous token callback and mismatch rejection.
+The custom CCIP pool calls onreapp before each bridge mint or burn. onreapp checks
+the configured pool signer and kill switch, accrues against pre-bridge supply,
+and records the expected post-bridge supply for the next accrual and market stats.
+The pool's own mint remains outside OnRe's issuance caps. SPL Token delegates
+supply-change accounting to callers, so other multisig members can still mint
+independently and OnRe accrual uses the stored previous supply.
 
 ONyc also has a Solana-specific transition: a boss-only, one-way switch from the
 legacy singleton BUFFER to per-mint BUFFER. It settles the legacy engine,

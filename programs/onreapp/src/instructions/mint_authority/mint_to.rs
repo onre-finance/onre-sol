@@ -471,6 +471,7 @@ fn refresh_per_mint_market_stats(ctx: &Context<MintTo>) -> Result<()> {
         &a.state,
         managed_token,
         &a.onyc_mint,
+        a.onyc_mint.supply,
         &a.supply_exclusions.to_account_info(),
         &selected,
         Some(&legacy),

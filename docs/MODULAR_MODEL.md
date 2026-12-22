@@ -68,8 +68,8 @@ Field order in each domain module defines the proposed serialized layout. `INIT_
 excludes the eight-byte account discriminator. There is no implicit padding.
 
 Optional references in stored accounts (OfferConfig's pressure state and
-source/destination/haircut vaults, ManagedTokenConfig's market stats and mint
-multisig) are plain `Pubkey` fields with `Pubkey::default()` meaning absent, never
+source/destination/haircut vaults, ManagedTokenConfig's market stats, mint
+multisig and bridge settler) are plain `Pubkey` fields with `Pubkey::default()` meaning absent, never
 `Option<Pubkey>`: every layout stays fixed, so field offsets are stable for
 `memcmp` filters, matching EVM's `address(0)`. Program code reads them through
 `Option`-returning accessors (`offer.source_vault()`, `managed_token.mint_multisig()`,
@@ -83,7 +83,7 @@ the domain paths such as `model::pricer::Pricer`.
 
 | Account | Field bytes | Reserved bytes | Allocated bytes with discriminator |
 | --- | ---: | ---: | ---: |
-| ManagedTokenConfig | 115 | 128 | 251 |
+| ManagedTokenConfig | 147 | 96 | 251 |
 | Pricer | 443 | 64 | 515 |
 | Quoter | 11 | 64 | 83 |
 | PropAmmState | 207 | 124 | 339 |
@@ -104,7 +104,7 @@ entry, have the smallest.
 
 | EVM object | Solana model | Contents |
 | --- | --- | --- |
-| ManagedTokenConfig | ManagedTokenConfig | Managed mint, decimals, enabled, program issuance limits, bump, selected MarketStats account (default = reporting disabled), mint multisig (default = direct PDA minting). |
+| ManagedTokenConfig | ManagedTokenConfig | Managed mint, decimals, enabled, program issuance limits, bump, selected MarketStats account (default = reporting disabled), mint multisig (default = direct PDA minting), bridge settler (default = bridge settlement disabled). |
 | PricingVector | PricingVector, embedded | Start/base times, base price, APR, price-step duration. |
 | Pricer | Pricer | Instance ID, managed mint, denomination, 10 vector slots, enabled, bump. |
 | Quoter | Quoter | Kind, instance ID, enabled, bump. |

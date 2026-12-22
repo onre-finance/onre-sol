@@ -1,0 +1,7 @@
+diff --git a/contracts/utils/common/lookuptable.go b/contracts/utils/common/lookuptable.go
+index b7ef707..023572b 100644
+--- a/contracts/utils/common/lookuptable.go
++++ b/contracts/utils/common/lookuptable.go
+@@ -89 +89 @@ func CreateLookupTable(ctx context.Context, client *rpc.Client, admin solana.Pri
+-		slot-1, // Using the most recent slot sometimes results in errors when submitting the transaction.
++		slot, // The finalized bank has a block. Its preceding slot may have been skipped.
