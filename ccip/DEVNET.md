@@ -74,12 +74,17 @@ the version instruction against the loopback RPC. With the official release arti
 loaded alongside the OnRe pool, version simulations returned `ccip-router 2.1.1`,
 `ccip-offramp 2.1.1` and `burnmint-token-pool 2.1.1-onre.1`. [Chainlink Solana release artifacts](https://github.com/smartcontractkit/chainlink-ccip-solana/releases/tag/contracts%2Fv2.1.1)
 
-### Focused Solana CCIP integration
+### Local mainnet integration test
 
-From the repository root, build both programs for the program IDs used by the local
-fixture. Use the default onreapp build and build the pool without a network feature.
-With Agave 4.1.2's `solana-test-validator` on your PATH, run the integration script
-in a dedicated scratch directory.
+`TestOnReMainnetRoundTrip` starts from production state on both chains. It upgrades the
+onreapp deployed on mainnet to your build, runs the ONyc transactions of the
+[transition checklist](../docs/MODULAR_TRANSITION_CHECKLIST.md), then bridges 1 ONyc from
+Ethereum to Solana and back.
+
+You need Agave 4.1.2 (`solana` and `solana-test-validator`) and Foundry Anvil 1.10.1 on your
+PATH. The [runner](integration/run.sh) uses Go 1.27.1 and can fetch it on Apple Silicon.
+From the repository root, build both programs for mainnet, fetch the Squads fixtures and run
+the test once the builds have finished.
 
 ```bash
 rtk proxy anchor build
@@ -88,183 +93,92 @@ rtk proxy anchor build
   rtk cargo build-sbf --manifest-path programs/burnmint-token-pool/Cargo.toml \
     --arch v3 --tools-version v1.57 --sbf-out-dir target/deploy -- --locked
 )
-rtk proxy bash ccip/integration/run.sh "$(mktemp -d)"
-```
-
-The [runner](integration/run.sh) populates the scratch directory with the pinned
-Chainlink checkout, verified release artifacts and a Go build cache. It uses Go
-1.27.1 and can fetch that version on Apple Silicon. Reuse the same directory to
-keep the downloads and caches between runs.
-
-`TestOnReBridge` uses the pinned CCIP 2.1.1 Router and OffRamp with onreapp and the custom
-BurnMint pool on native `solana-test-validator`. The test uses the v2 ramp entry points
-and pool interface 1 (`NoResolution`), with the OnRe accounts in the registered pool ALT.
-The receive case submits a synthetic EVM message signed with the local verifier fixture.
-Both cases run with the native validator alone, without Anvil, Surfpool, Docker or a DON.
-Both cases check that BUFFER accrual runs before the bridge mint or burn, then compare
-the receiver or sender balance, mint supply, BUFFER supply baseline and circulating supply
-against the confirmed transaction. Successful local runs used 345,582–396,582 compute
-units for the Router burn and 263,028–309,531 for the OffRamp mint. These are sample
-measurements, and fresh fixture keys can change them. Verbose output records transaction
-sizes, compute units and signatures. [Integration test](integration/onre_bridge_test.go)
-
-The fixture also adds three verifier accounts to the local OffRamp ALT so the inline
-message and its verification data fit in one transaction. The original fixture exceeded
-Solana's 1,232-byte limit, and the final receive transaction was 1,150 bytes. The
-registered pool ALT supplies the OnRe settlement accounts.
-Use section 4 to verify transaction packing, compute budgets and relay on the public 1.6 lanes.
-
-### Local Base Sepolia fork round trip
-
-Build both local Solana artifacts as above and put Foundry Anvil 1.10.1 on your PATH.
-The runner uses the same Agave 4.1.2 and Go 1.27.1 setup as the standalone Solana test.
-
-```bash
-rtk proxy bash ccip/integration/run.sh "$(mktemp -d)" --roundtrip
-```
-
-Anvil forks Base Sepolia at block `74698000` via `https://base-sepolia-rpc.publicnode.com`.
-Set `CCIP_BASE_SEPOLIA_RPC_URL` to an archive RPC that serves the pinned block if
-needed. Use `CCIP_BASE_SEPOLIA_FORK_BLOCK` to select a different compatible block.
-The runner uses a fresh loopback port for Anvil and stops it when the test ends.
-The upstream RPC serves fork reads, and all transaction submissions go to the
-local nodes using fixture signers or fork account impersonation.
-
-`TestOnReRoundTrip` sends 1 mONyc to an existing Solana ATA and back in a token-only
-round trip. It uses the deployed mONyc, OnRe Diamond and Base Router state on the
-fork with a locally deployed and registered BurnMint pool. The fork funds the Base
-sender through a temporary mint role and revokes that role before the send.
-The test translates the Base CCIP receipt from the 1.6 source format to the local
-Solana 2.1.1 verifier envelope. On return it uses the Solana Router event to build
-an OCR report for a separate 1.6 OffRamp on the fork, with local test oracle signers
-and an execution transmitter. The return fixture uses no RMN blessing and assumes
-a destination pool gas budget of 1,000,000. The test drives the Solana pool's BUFFER
-settlement and the EVM pool's mONyc burn and mint through the controller.
-[Round-trip test](integration/roundtrip_test.go)
-
-The local relay maps fixture selectors and ramps and computes the destination-format
-message ID. Section 4 covers the public 1.6 lanes, including deployed
-configuration, DON delivery, and destination transaction budgets.
-
-### Local Ethereum mainnet fork round trip
-
-Use the same Solana artifacts, Agave, Go and Anvil setup as for the Base Sepolia
-round trip. You can reuse the scratch directory when switching runner modes.
-
-```bash
-rtk proxy bash ccip/integration/run.sh "$(mktemp -d)" --ethereum
-```
-
-`TestOnReEthereumRoundTrip` starts a fresh loopback Anvil fork at Ethereum block
-`26679399` (chain ID `1`) via `https://ethereum-rpc.publicnode.com`. The pinned
-block requires an archive RPC serving that block. The default endpoint returned
-HTTP 403 on historical state reads during the dual-fork rehearsal. Set
-`CCIP_ETHEREUM_RPC_URL` to a working archive RPC or use
-`CCIP_ETHEREUM_FORK_BLOCK` to select a recent block with compatible contract state.
-The fork uses the deployed ONyc, OnRe Diamond and CCIP Router, including Ethereum's
-2.0.0 OnRamp `0xc3423F3FB30857D9C14717b119884b1B63d250b7` and OffRamp
-`0x408428bca0e24A25ac8baAc1b70f64AF257717c3`. At the pinned block ONyc has no
-BUFFER controller or registered CCIP pool, and the Diamond's BUFFER for ONyc is
-uninitialized. The fixture initializes and connects the BUFFER, sets a 20% test
-gross APR, and advances the next block timestamp by 60 seconds before each
-Ethereum leg. Both the burn and the mint must show positive BUFFER accrual.
-The fixture also registers a standard
-BurnMintTokenPool 2.0.0, grants it ONyc mint and burn roles, and configures the
-remote Solana mint, pool and rate limits. The sender's temporary funding mint
-role is revoked before the send.
-
-The [round-trip test](integration/eth_roundtrip_test.go) sends 1 ONyc to a local
-Solana token account and back. It submits each source message's original CCIP v2
-bytes and checks the corresponding destination success event against the source
-message ID. The local Solana verifier uses a
-test signer, and the Ethereum fork's CommitteeVerifier is reconfigured with a
-one-signature quorum for the Solana selector. All writes go to loopback Anvil and
-the local Solana validator, with local fixture keys or fork account impersonation.
-The upstream Ethereum RPC serves fork reads. The round trip runs without a public
-DON.
-
-### Local dual-mainnet fork round trip
-
-Use the same production-ID Solana artifacts, Agave, Go and Anvil setup as for
-the other round trips. From the repository root, fetch the two Squads fixtures
-and run the test.
-
-```bash
 rtk proxy bash scripts/mainnet-fork/fetch-squads.sh
-rtk proxy bash ccip/integration/run.sh "$(mktemp -d)" --mainnet
+CCIP_ETHEREUM_FORK_BLOCK=$(rtk proxy cast block-number --rpc-url https://ethereum-rpc.publicnode.com) \
+  rtk proxy bash ccip/integration/run.sh "$(mktemp -d)"
 ```
 
-For a provider with a short history window, resolve a recent block immediately
-before the run. The provider must continue serving that block until the return
-executes. Use an archive endpoint to repeat the run against the same block.
+The scratch directory holds the pinned Chainlink checkout, its verified release artifacts and
+the Go caches. Reuse it to skip the downloads.
 
-```bash
-ethereum_rpc="${CCIP_ETHEREUM_RPC_URL:-https://ethereum-rpc.publicnode.com}"
-ethereum_block=$(rtk proxy cast block-number --rpc-url "$ethereum_rpc")
-CCIP_ETHEREUM_RPC_URL="$ethereum_rpc" CCIP_ETHEREUM_FORK_BLOCK="$ethereum_block" \
-  rtk proxy bash ccip/integration/run.sh "$(mktemp -d)" --mainnet
-```
+**Ethereum.** Anvil forks mainnet with the deployed ONyc, OnRe Diamond and CCIP 2.0 Router,
+OnRamp and OffRamp. Without `CCIP_ETHEREUM_FORK_BLOCK` the fork uses block `26679399`, which
+needs an archive RPC in `CCIP_ETHEREUM_RPC_URL`. The default public endpoint answers HTTP 403
+for blocks that old, so pass a recent one. The test deploys and registers a standard
+BurnMintTokenPool 2.0.0, connects ONyc to its BUFFER with a 20% test APR, and gives the
+CommitteeVerifier a local signer for the Solana lane.
 
-`TestOnReMainnetRoundTrip` uses the pinned Ethereum fork described above and a
-partial Solana fork built from the accounts in
-[`snapshot.bin`](../programs/onreapp/tests/fixtures/mainnet/README.md).
-The validator loads every captured account at genesis and verifies the data,
-owners, lamports and executable flags through RPC before sending any Solana
-transactions. It warps to the captured slot and uses its local clock for Unix
-time. It installs the candidate onreapp binary at the production program
-address, with the production program upgrade authority, and keeps the
-captured ONyc mint, mint authority and `State::boss` intact at startup.
+**Solana.** The validator loads the accounts and the program binary of the
+[mainnet snapshot](../programs/onreapp/tests/fixtures/mainnet/README.md) at genesis. The test
+checks each account and the program's bytecode through RPC before it sends a transaction.
+The Chainlink programs, the pool and the verifier are local copies, not the deployed ones.
 
-The production boss PDA signs via the actual Squads v4 executable. The fork
-copies the production Squads multisig account and substitutes local member
-public keys while retaining the member permissions, three-approval threshold
-and vault address. The test drives the Solana migration and bridge setup
-through Squads vault proposals. This covers the ONyc managed-token setup,
-Pricer and supply exclusions, the BUFFER switch with legacy offer retirement,
-and the router token-admin and SPL mint authority handoff. It checks final
-legacy accrual against the change in supply and each legacy vault balance.
-The test logs pending legacy redemption amounts. Draining those requests is a separate
-prerequisite for the live switch in the
-[transition checklist](../docs/MODULAR_TRANSITION_CHECKLIST.md).
+**Squads.** The boss and the program's upgrade authority are vaults of two different Squads
+v4 multisigs. The mainnet Squads program runs every proposal, with each multisig's address,
+vault, threshold and permissions. The copies differ from production in two ways:
 
-The local CCIP programs, pools and verifier configuration support the
-Ethereum ↔ Solana bridge rehearsal. All transactions, including Squads
-proposals, approvals and executions, go to the two loopback nodes using test
-signers or Ethereum fork impersonation. The public RPCs serve reads for the
-fixtures and Ethereum fork.
+- test keys replace the members;
+- the upgrade multisig has no time lock. Production waits 6 hours between approval and
+  execution, which the local clock cannot skip. The test first checks that the fetched
+  account still has the 6-hour lock.
 
-Set `CCIP_FORK_TEST_ACCRUAL=1` to exercise positive reserve and fee minting on
-Solana in both bridge directions. After the migration, a local Squads proposal
-sets a test gross APR of 20%, management and performance fees of 100 and
-1,000 basis points respectively, and disables the high-water mark.
+**Upgrade.** The test uses the real CLI to write the buffer, hand it to the upgrade vault and
+extend the program. The upgrade multisig then executes the loader's `Upgrade` with four
+approvals. The deployed bytecode must match the mainnet binary before, and your build after.
+The test runs CLI 4.1.2, while the checklist asks for 4.3.0 or newer in production.
+Mainnet has not activated `ExtendProgramChecked`, which would require the vault's signature
+to extend, so the validator has it deactivated too.
 
-Set `CCIP_SOLANA_FIXTURES_DIR` to a directory containing
-`mainnet/snapshot.bin`, `squads/squads_v4.so` and `squads/multisig.bin` to use
-a compatible capture. The default is `programs/onreapp/tests/fixtures`. The
-capture needs legacy ONyc state before the one-way BUFFER and mint-authority
-handoffs. The capture script includes both mints of each legacy ONyc offer
-so the switch can retire every pair. To capture into scratch space, run this
-from the repository root after building the OnRe IDL and installing the
-JavaScript dependencies.
+**Checklist coverage:**
+
+| Step | Test function |
+|---|---|
+| 2 | `upgradeOnreapp` |
+| 3, 4 | `registerWithMintLimits`; no limits transaction while `State` has no caps, as on mainnet |
+| 5 | `createPricerFromMainOffer` |
+| 6, 7, 8 | `createPerMintAccounts` |
+| 9 | `createMintMultisig` |
+| 18, 19 | `switchBufferAndRetireOffers` |
+| 20 | `assertOffersRetired`; pending redemption requests are only logged |
+| 21 | `createUserTokenAccount` refreshes the market stats once |
+| 22 | `enableBufferAccrual`, only `set_managed_token_buffer_settings` |
+| 25 | `assertStartingState` and `assertOnreAccounting`, for the supply and the NAV |
+| 26 | `connectPool` |
+| 27 | `moveMintAuthorityToMultisig` |
+
+Steps 1 and 24 are client work. The test does not run:
+
+- the modular offers and the partner migration (10–17);
+- the worker's settle and exclusion refresh (21), and the NAV burn (22);
+- the moves out of the legacy vaults (23);
+- the trades, `mint_to` and `settle_managed_token_buffer` checks (25, 28);
+- a rollback.
+
+**BUFFER accrual.** Mainnet's BUFFER has a gross APR of 0, so with production settings no
+transfer would accrue. After the transition a boss proposal sets a 20% gross APR, management
+and performance fees of 100 and 1,000 basis points, and no high-water mark. Both transfers
+must then mint to the reserve and to both fee vaults.
+
+All transactions go to the two loopback nodes. The public RPCs only serve reads. Use section 4
+to verify the public lane, deployed programs, DON delivery and destination budgets.
+
+Set `CCIP_SOLANA_FIXTURES_DIR` to test against another capture. It must predate step 3 of
+the checklist. The directory needs `mainnet/snapshot.bin`, `mainnet/onreapp_mainnet.so`,
+`squads/squads_v4.so`, `squads/multisig.bin` and `squads/upgrade_multisig.bin`. To capture
+into scratch space, install the JavaScript dependencies and run:
 
 ```bash
 repo_root="$PWD"
 capture=$(mktemp -d)
-mkdir -p "$capture/target/idl" "$capture/scripts/mainnet-fork"
+mkdir -p "$capture/target/idl"
 cp target/idl/onreapp.json "$capture/target/idl/"
-cp scripts/mainnet-fork/fetch-squads.sh "$capture/scripts/mainnet-fork/"
-(
-  cd "$capture"
-  "$repo_root/node_modules/.bin/tsx" "$repo_root/scripts/mainnet-fork/snapshot.ts"
-  rtk proxy bash scripts/mainnet-fork/fetch-squads.sh
-)
+(cd "$capture" && "$repo_root/node_modules/.bin/tsx" "$repo_root/scripts/mainnet-fork/snapshot.ts")
+rtk proxy bash scripts/mainnet-fork/fetch-squads.sh "$capture/programs/onreapp/tests/fixtures/squads"
 CCIP_SOLANA_FIXTURES_DIR="$capture/programs/onreapp/tests/fixtures" \
-  rtk proxy bash ccip/integration/run.sh "$(mktemp -d)" --mainnet
+  rtk proxy bash ccip/integration/run.sh "$(mktemp -d)"
 ```
 
-Set `SOL_MAINNET_RPC_URL` to choose the Solana read RPC used by both capture
-scripts. Use section 4 to verify the public lane, deployed programs,
-production signers, DON delivery and destination budgets.
+Set `SOL_MAINNET_RPC_URL` to choose the RPC of both capture scripts.
 
 **EVM-only simulator.** The 17 smoke tests passed in [Chainlink Local v0.3.1](https://github.com/smartcontractkit/chainlink-local/tree/v0.3.1).
 Run in a separate checkout with Foundry. Add `--offline` if solc 0.8.24 is already cached.

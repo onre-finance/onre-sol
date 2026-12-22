@@ -64,5 +64,5 @@ mempalace.yaml
 tools/prop-amm-graphs/
 tools/offer-pricing/
 
-# Squads program and multisig account for tests; scripts/mainnet-fork/fetch-squads.sh
+# Squads program and multisig accounts for tests; scripts/mainnet-fork/fetch-squads.sh
 programs/onreapp/tests/fixtures/squads/

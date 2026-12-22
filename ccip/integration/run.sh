@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mode=${2:-}
-if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $mode != --roundtrip && $mode != --ethereum && $mode != --mainnet ) ]]; then
-    echo "Usage: $0 <scratch-directory> [--roundtrip | --ethereum | --mainnet]" >&2
+if [[ $# -ne 1 ]]; then
+    echo "Usage: $0 <scratch-directory>" >&2
     exit 2
 fi
 
@@ -19,8 +18,12 @@ if [[ "$(solana-test-validator --version)" != "solana-test-validator 4.1.2 "* ]]
     echo "Agave solana-test-validator 4.1.2 is required" >&2
     exit 1
 fi
-if [[ -n $mode ]] && ! command -v anvil >/dev/null; then
-    echo "Anvil is required for $mode" >&2
+if [[ "$(solana --version)" != "solana-cli 4.1.2 "* ]]; then
+    echo "Agave solana CLI 4.1.2 is required" >&2
+    exit 1
+fi
+if ! command -v anvil >/dev/null; then
+    echo "Anvil is required" >&2
     exit 1
 fi
 
@@ -31,19 +34,23 @@ if [[ ! -s "$pool" || ! -s "$onre" ]]; then
     exit 1
 fi
 
-if [[ $mode == --mainnet ]]; then
-    fixtures_dir="${CCIP_SOLANA_FIXTURES_DIR:-$repo_root/programs/onreapp/tests/fixtures}"
-    if [[ ! -s "$fixtures_dir/mainnet/snapshot.bin" ]]; then
-        echo "Missing Solana account snapshot at $fixtures_dir/mainnet/snapshot.bin" >&2
+fixtures_dir="${CCIP_SOLANA_FIXTURES_DIR:-$repo_root/programs/onreapp/tests/fixtures}"
+for file in snapshot.bin onreapp_mainnet.so; do
+    if [[ ! -s "$fixtures_dir/mainnet/$file" ]]; then
+        echo "Missing mainnet fixture $fixtures_dir/mainnet/$file. It is tracked in git; see the README.md there" >&2
         exit 1
     fi
-    if [[ ! -s "$fixtures_dir/squads/squads_v4.so" || ! -s "$fixtures_dir/squads/multisig.bin" ]]; then
-        echo "Missing Squads fixtures in $fixtures_dir/squads. Run scripts/mainnet-fork/fetch-squads.sh" >&2
+done
+for file in squads_v4.so multisig.bin upgrade_multisig.bin; do
+    if [[ ! -s "$fixtures_dir/squads/$file" ]]; then
+        echo "Missing Squads fixture $fixtures_dir/squads/$file. Run scripts/mainnet-fork/fetch-squads.sh" >&2
         exit 1
     fi
-    CCIP_SOLANA_FIXTURES_DIR=$(cd "$fixtures_dir" && pwd)
-    export CCIP_SOLANA_FIXTURES_DIR
-fi
+done
+CCIP_SOLANA_FIXTURES_DIR=$(cd "$fixtures_dir" && pwd)
+export CCIP_SOLANA_FIXTURES_DIR
+# The build that the test upgrades the mainnet program to.
+export CCIP_ONREAPP_BUILD="$onre"
 
 download() {
     local url=$1 file=$2 sha256=$3
@@ -89,56 +96,19 @@ fi
 download "$upstream_repo/releases/download/contracts/v2.1.1/artifacts.tar.gz" "$scratch_dir/artifacts.tar.gz" \
     d6b26369cb421f8e3210ef4d5c6c08cb154e3402e611262f5d2e1626bc36bd90
 tar -xzf "$scratch_dir/artifacts.tar.gz" -C "$upstream/contracts"
-cp "$pool" "$onre" "$upstream/contracts/target/deploy/"
+cp "$pool" "$upstream/contracts/target/deploy/"
+# The validator starts with the program deployed on mainnet, not with the build under test.
+cp "$CCIP_SOLANA_FIXTURES_DIR/mainnet/onreapp_mainnet.so" "$upstream/contracts/target/deploy/onreapp.so"
 
-ethereum_patch="$integration_dir/ethereum.patch"
-patches=("$integration_dir/upstream.patch" "$integration_dir/recent-slot.patch")
-if [[ $mode == --ethereum || $mode == --mainnet ]]; then
-    patches+=("$ethereum_patch")
-elif git -C "$upstream" apply --unidiff-zero --reverse --check "$ethereum_patch" 2>/dev/null; then
-    git -C "$upstream" apply --unidiff-zero --reverse "$ethereum_patch"
-fi
-for patch in "${patches[@]}"; do
+for patch in "$integration_dir"/{upstream,recent-slot,ethereum}.patch; do
     if ! git -C "$upstream" apply --unidiff-zero --reverse --check "$patch" 2>/dev/null; then
         git -C "$upstream" apply --unidiff-zero "$patch"
     fi
 done
 cp "$integration_dir/native_validator.go.overlay" "$upstream/contracts/tests/testutils/onre_native_validator.go"
-test_dir="$upstream/contracts/tests/ccip"
-cp "$integration_dir/onre_bridge_test.go" "$integration_dir/onre_fixture_test.go" "$test_dir/"
-
-test_name=TestOnReBridge
-base_files=(anvil_test.go base_send_test.go base_receive_test.go roundtrip_test.go)
-ethereum_files=(eth_send_test.go eth_receive_test.go eth_roundtrip_test.go)
-if [[ -n $mode ]]; then
-    for file in "${base_files[@]}"; do
-        cp "$integration_dir/$file" "$test_dir/"
-    done
-else
-    for file in "${base_files[@]}"; do
-        rm -f "$test_dir/$file"
-    done
-fi
-case "$mode" in
-    --roundtrip) test_name=TestOnReRoundTrip ;;
-    --ethereum) test_name=TestOnReEthereumRoundTrip ;;
-    --mainnet) test_name=TestOnReMainnetRoundTrip ;;
-esac
-for file in "${ethereum_files[@]}"; do
-    if [[ $mode == --ethereum || $mode == --mainnet ]]; then
-        cp "$integration_dir/$file" "$test_dir/"
-    else
-        rm -f "$test_dir/$file"
-    fi
-done
-for source in "$integration_dir"/fork_*_test.go; do
-    file=${source##*/}
-    if [[ $mode == --mainnet ]]; then
-        cp "$source" "$test_dir/$file"
-    else
-        rm -f "$test_dir/$file"
-    fi
-done
+# A reused checkout may still hold test files that have since been renamed or deleted here.
+git -C "$upstream" clean -fdq contracts/tests/ccip
+cp "$integration_dir"/*_test.go "$upstream/contracts/tests/ccip/"
 
 cd "$upstream"
-exec "$go_bin" test -count=1 -p 1 -v ./contracts/tests/ccip -run "^${test_name}\$"
+exec "$go_bin" test -count=1 -p 1 -v ./contracts/tests/ccip -run '^TestOnReMainnetRoundTrip$'
