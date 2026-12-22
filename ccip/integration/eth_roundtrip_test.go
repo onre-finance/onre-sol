@@ -6,7 +6,7 @@ import (
 	"math/big"
 	"testing"
 
-	evm "github.com/ethereum/go-ethereum/common"
+	"github.com/gagliardetto/solana-go/rpc"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
 	"github.com/stretchr/testify/require"
 
@@ -30,24 +30,8 @@ func runOnReEthereumRoundTrip(t *testing.T, rpcURL string, env *testutils.TestEn
 	user := testutils.User.PublicKey()
 
 	encoded, messageID := sendFromEthereum(t, rpcURL, pool.Mint, pool.PoolConfig, user)
-	require.Equal(t, messageID[:], eth.Keccak256(encoded))
-	message, err := protocol.DecodeMessage(encoded)
-	require.NoError(t, err)
-	require.Equal(t, protocol.ChainSelector(ethSourceSelector), message.SourceChainSelector)
-	require.Equal(t, protocol.ChainSelector(ethSolanaSelector), message.DestChainSelector)
-	onRamp := evm.HexToAddress(ethOnRampHex)
-	require.Equal(t, evm.LeftPadBytes(onRamp.Bytes(), 32), []byte(message.OnRampAddress))
-	require.Equal(t, config.CcipOfframpProgram.Bytes(), []byte(message.OffRampAddress))
-	require.NotZero(t, message.SequenceNumber)
-	require.Empty(t, message.Data)
+	message := decodeEthereumMessage(t, encoded, messageID, pool)
 	transfer := message.TokenTransfer
-	require.NotNil(t, transfer)
-	require.Equal(t, uint8(1), transfer.Version)
-	require.Equal(t, big.NewInt(onreBridgeAmount), transfer.Amount)
-	require.Equal(t, pool.Mint.Bytes(), []byte(transfer.DestTokenAddress))
-	require.Equal(t, user.Bytes(), []byte(transfer.TokenReceiver))
-	decimals := tokens.ToBigEndianU256(onreMintDecimals)
-	require.Equal(t, decimals[:], []byte(transfer.ExtraData))
 
 	remotePool := onreEVMAddress(t, transfer.SourcePoolAddress)
 	remoteToken := onreEVMAddress(t, transfer.SourceTokenAddress)
@@ -57,6 +41,44 @@ func runOnReEthereumRoundTrip(t *testing.T, rpcURL string, env *testutils.TestEn
 	require.Zero(t, fixture.snapshot(t, ctx, env.Client).UserBalance)
 	result := receiveOnreBridge(t, env, fixture, pool, submit, encoded)
 	require.Equal(t, uint64(onreBridgeAmount), fixture.snapshot(t, ctx, env.Client).UserBalance)
+	assertSolanaExecuted(t, result, message, messageID)
+	t.Logf("Ethereum to Solana message ID 0x%x", messageID)
+
+	decoded, returned, returnID := sendOnreBridge(t, env, fixture, pool, submit, remoteUser, remoteToken)
+	require.Zero(t, fixture.snapshot(t, ctx, env.Client).UserBalance)
+	require.Equal(t, protocol.SequenceNumber(1), decoded.SequenceNumber)
+	require.Equal(t, config.CcipRouterProgram.Bytes(), []byte(decoded.OnRampAddress))
+	require.Equal(t, ethOffRamp.Bytes(), []byte(decoded.OffRampAddress))
+	t.Logf("Solana to Ethereum message ID 0x%x", returnID)
+	receiveOnEthereum(t, rpcURL, encoded, returned, returnID)
+}
+
+// decodeEthereumMessage checks the message Solana is about to execute against its own accounts.
+func decodeEthereumMessage(t *testing.T, encoded []byte, messageID [32]byte, pool tokens.TokenPool) *protocol.Message {
+	t.Helper()
+	require.Equal(t, messageID[:], eth.Keccak256(encoded))
+	message, err := protocol.DecodeMessage(encoded)
+	require.NoError(t, err)
+	require.Equal(t, protocol.ChainSelector(ethSourceSelector), message.SourceChainSelector)
+	require.Equal(t, protocol.ChainSelector(ethSolanaSelector), message.DestChainSelector)
+	require.Equal(t, evmPad(ethereumMainnet.onRamp.Bytes()), []byte(message.OnRampAddress))
+	require.Equal(t, config.CcipOfframpProgram.Bytes(), []byte(message.OffRampAddress))
+	require.NotZero(t, message.SequenceNumber)
+	require.Empty(t, message.Data)
+	transfer := message.TokenTransfer
+	require.NotNil(t, transfer)
+	require.Equal(t, uint8(ccipTokenTransferVersion), transfer.Version)
+	require.Equal(t, big.NewInt(onreBridgeAmount), transfer.Amount)
+	require.Equal(t, pool.Mint.Bytes(), []byte(transfer.DestTokenAddress))
+	require.Equal(t, testutils.User.PublicKey().Bytes(), []byte(transfer.TokenReceiver))
+	decimals := tokens.ToBigEndianU256(onreMintDecimals)
+	require.Equal(t, decimals[:], []byte(transfer.ExtraData))
+	return message
+}
+
+// assertSolanaExecuted checks the OffRamp's own event, which carries the source message ID.
+func assertSolanaExecuted(t *testing.T, result *rpc.GetTransactionResult, message *protocol.Message, messageID [32]byte) {
+	t.Helper()
 	tx, err := result.Transaction.GetTransaction()
 	require.NoError(t, err)
 	executed, err := common.ExtractCPIEvent(tx, result.Meta, config.CcipOfframpProgram, func(data []byte) (*ccip_offramp.ExecutionStateChangedV2, error) {
@@ -70,13 +92,4 @@ func runOnReEthereumRoundTrip(t *testing.T, rpcURL string, env *testutils.TestEn
 	require.Equal(t, messageID, executed.MessageId)
 	require.Equal(t, uint64(message.SourceChainSelector), executed.SourceChainSelector)
 	require.Equal(t, uint64(message.SequenceNumber), executed.MessageNumber)
-	t.Logf("Ethereum to Solana message ID 0x%x", messageID)
-
-	decoded, returned, returnID := sendOnreBridge(t, env, fixture, pool, submit, remoteUser, remoteToken)
-	require.Zero(t, fixture.snapshot(t, ctx, env.Client).UserBalance)
-	require.Equal(t, protocol.SequenceNumber(1), decoded.SequenceNumber)
-	require.Equal(t, config.CcipRouterProgram.Bytes(), []byte(decoded.OnRampAddress))
-	require.Equal(t, evm.HexToAddress(ethOffRampHex).Bytes(), []byte(decoded.OffRampAddress))
-	t.Logf("Solana to Ethereum message ID 0x%x", returnID)
-	receiveOnEthereum(t, rpcURL, encoded, returned, returnID)
 }

@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"crypto/sha256"
+	"slices"
 	"testing"
 
 	"github.com/gagliardetto/solana-go"
@@ -18,215 +19,461 @@ import (
 
 var onreProgramID = solana.MustPublicKeyFromBase58("onreuGhHHgVzMWSkj2oQDLDtvvGvoepBPkqyaubFcwe")
 
+// Scales and limits of onreapp (programs/onreapp/src/constants.rs and instructions/buffer/state.rs).
 const (
-	onreMintDecimals     = 9
-	onreInitialUserFunds = uint64(1_000_000_000_000)
-	onreExcludedFunds    = uint64(2_000_000_000)
-	onreGrossAPR         = uint64(1_000_000)
+	onreMintDecimals = 9
+	onrePriceScale   = 1_000_000_000 // Prices and NAV have 9 decimals.
+	onreAPRScale     = 1_000_000     // Annual rates have 6 decimals: 1_000_000 is 100%.
+	onreBasisPoints  = 10_000        // 100% in basis points.
+
+	onreAPRPerBasisPoint = onreAPRScale / onreBasisPoints
+
+	onreSecondsPerDay  = 86_400
+	onreDaysPerYear    = 365
+	onreSecondsPerYear = onreDaysPerYear * onreSecondsPerDay
+	onreMaxVectors     = 10 // MAX_VECTORS
+	onreMaxExclusions  = 20 // MAX_CIRCULATING_SUPPLY_EXCLUDED_ACCOUNTS
 )
 
+// Settings of the synthetic fixture.
+const (
+	onreInitialUserFunds = uint64(1_000_000_000_000)
+	onreExcludedFunds    = uint64(2_000_000_000)
+	onreGrossAPR         = uint64(onreAPRScale)
+)
+
+// Either member of the mint multisig, the onreapp PDA or the pool signer, can mint alone.
+const onreMintMultisigThreshold = 1
+
+// onreapp PDA seeds (constants.rs and model/seeds.rs).
+const (
+	onreSeedState              = "state"
+	onreSeedMintAuthority      = "mint_authority"
+	onreSeedOfferAuthority     = "offer_vault_authority"
+	onreSeedOffer              = "offer"
+	onreSeedManagedToken       = "managed_token"
+	onreSeedPricer             = "pricer"
+	onreSeedMarketStats        = "market_stats" // With the mint per token, without it the legacy ONyc singleton.
+	onreSeedExclusions         = "supply_exclusions"
+	onreSeedLegacyExcluded     = "circ_supply_excl_balance"
+	onreSeedLegacyExcludedList = "circ_supply_excl_accounts"
+
+	onreSeedBuffer            = "buffer"
+	onreSeedBufferReserve     = "buffer_reserve"
+	onreSeedBufferManagement  = "buffer_management"
+	onreSeedBufferPerformance = "buffer_performance"
+
+	onreSeedLegacyBuffer        = "buffer_state"
+	onreSeedLegacyReserve       = "reserve_vault_authority"
+	onreSeedLegacyFeeVault      = "configurable_vault"
+	onreSeedLegacyManagementFee = "management_fee"
+	onreSeedLegacyPerformance   = "performance_fee"
+)
+
+const (
+	// Anchor prefixes instruction data and account data with an 8-byte discriminator.
+	anchorDiscriminatorBytes = 8
+	// Borsh encodes an absent Option as a zero byte.
+	borshNone = byte(0)
+	// PricingDenomination::Usd (model/pricer.rs).
+	onreDenominationUSD = byte(0)
+)
+
+// Instance 0 is a mint's canonical Pricer, the one BUFFER and market stats read. It is a
+// little-endian u64 in both the PDA seeds and the instruction arguments.
+var onreCanonicalPricerInstance = make([]byte, 8)
+
+// Positions in the settlement accounts that the pool's lookup table appends to the
+// upstream entries (see "Pool lookup table" in ccip/README.md).
+const (
+	onreExtrasProgram     = 0  // The onreapp program marks the start of the run.
+	onreExtrasBuffer      = 1  // ManagedBufferAccounts
+	onreExtrasMarketStats = 12 // market_stats, legacy_market_stats and supply_exclusions
+	onreExtrasCount       = 15
+)
+
+// The types below mirror onreapp accounts through the last field the tests read.
+// Borsh decoding ignores the bytes that follow.
+
+// onrePricingVector mirrors PricingVector (model/pricer.rs) and OfferVector
+// (instructions/offer/offer_state.rs), which share one layout.
+type onrePricingVector struct {
+	StartTime, BaseTime, BasePrice, APR, PriceFixDuration uint64
+}
+
+// onrePricer mirrors Pricer (model/pricer.rs).
+type onrePricer struct {
+	InstanceID   uint64
+	Mint         solana.PublicKey
+	Denomination uint8
+	Vectors      [onreMaxVectors]onrePricingVector
+	Enabled      bool
+}
+
+// onreMarketStats mirrors MarketStats (state.rs).
+type onreMarketStats struct {
+	APY, CirculatingSupply, NAV uint64
+	NAVAdjustment               int64
+	TVL                         uint64
+	LastUpdatedAt               int64
+	LastUpdatedSlot             uint64
+}
+
+// onreBufferSettings mirrors BufferSettings (model/buffer.rs).
+type onreBufferSettings struct {
+	GrossAPR                            uint64
+	ManagementFeeBPS, PerformanceFeeBPS uint16
+	HighWatermarkEnabled                bool
+}
+
+// onreBufferState mirrors ManagedTokenBufferState (model/buffer.rs), whose settings fields
+// follow each other in the order of BufferSettings.
+type onreBufferState struct {
+	Mint, ReserveVault, ManagementVault, PerformanceVault solana.PublicKey
+	PreviousSupply, HighWatermark                         uint64
+	LastAccrualTimestamp                                  int64
+	Settings                                              onreBufferSettings
+}
+
+// onreSupplyExclusions mirrors ManagedTokenSupplyExclusions (model/supply_exclusions.rs).
+type onreSupplyExclusions struct {
+	Mint          solana.PublicKey
+	TokenAccounts [onreMaxExclusions]solana.PublicKey
+	Count         uint8
+	Amount        uint64
+}
+
+// onreBufferAccounts are the accounts of one BUFFER: its state, the vault authorities
+// and their token accounts.
+type onreBufferAccounts struct {
+	State                                           solana.PublicKey
+	ReserveVault, ManagementVault, PerformanceVault solana.PublicKey
+	Reserve, Management, Performance                solana.PublicKey
+}
+
+// onreAccounts are the onreapp accounts of one managed mint. Its methods build the
+// instructions that both the synthetic fixture and the mainnet migration send.
+type onreAccounts struct {
+	Boss, Mint                               solana.PublicKey
+	State, MintAuthority                     solana.PublicKey
+	Managed, Pricer, MarketStats, Exclusions solana.PublicKey
+	LegacyMarketStats, LegacyExclusions      solana.PublicKey
+	Buffer, LegacyBuffer                     onreBufferAccounts
+}
+
+func newOnreAccounts(t *testing.T, boss, mint solana.PublicKey) onreAccounts {
+	t.Helper()
+	buffer := func(state, reserve, management, performance solana.PublicKey) onreBufferAccounts {
+		t.Helper()
+		return onreBufferAccounts{
+			State: state, ReserveVault: reserve, ManagementVault: management, PerformanceVault: performance,
+			Reserve:     onreTokenAccount(t, mint, reserve),
+			Management:  onreTokenAccount(t, mint, management),
+			Performance: onreTokenAccount(t, mint, performance),
+		}
+	}
+	return onreAccounts{
+		Boss: boss, Mint: mint,
+		State:             onrePDA(t, onreSeedState),
+		MintAuthority:     onrePDA(t, onreSeedMintAuthority),
+		Managed:           onrePDA(t, onreSeedManagedToken, mint.Bytes()),
+		Pricer:            onrePDA(t, onreSeedPricer, mint.Bytes(), []byte{onreDenominationUSD}, onreCanonicalPricerInstance),
+		MarketStats:       onrePDA(t, onreSeedMarketStats, mint.Bytes()),
+		Exclusions:        onrePDA(t, onreSeedExclusions, mint.Bytes()),
+		LegacyMarketStats: onrePDA(t, onreSeedMarketStats),
+		LegacyExclusions:  onrePDA(t, onreSeedLegacyExcluded),
+		Buffer: buffer(
+			onrePDA(t, onreSeedBuffer, mint.Bytes()),
+			onrePDA(t, onreSeedBufferReserve, mint.Bytes()),
+			onrePDA(t, onreSeedBufferManagement, mint.Bytes()),
+			onrePDA(t, onreSeedBufferPerformance, mint.Bytes())),
+		LegacyBuffer: buffer(
+			onrePDA(t, onreSeedLegacyBuffer),
+			onrePDA(t, onreSeedLegacyReserve),
+			onrePDA(t, onreSeedLegacyFeeVault, []byte(onreSeedLegacyManagementFee)),
+			onrePDA(t, onreSeedLegacyFeeVault, []byte(onreSeedLegacyPerformance))),
+	}
+}
+
+func (a onreAccounts) bossSigner() *solana.AccountMeta { return solana.Meta(a.Boss).SIGNER() }
+func (a onreAccounts) bossPayer() *solana.AccountMeta  { return solana.Meta(a.Boss).SIGNER().WRITE() }
+
+func (a onreAccounts) registerManagedToken() solana.Instruction {
+	return onreInstruction("register_managed_token", nil,
+		solana.Meta(a.Mint), solana.Meta(a.Managed).WRITE(), solana.Meta(a.State), a.bossPayer(), solana.Meta(solana.SystemProgramID))
+}
+
+func (a onreAccounts) createCanonicalPricer() solana.Instruction {
+	return onreInstruction("create_pricer", slices.Concat(onreCanonicalPricerInstance, []byte{onreDenominationUSD}),
+		solana.Meta(a.Managed), solana.Meta(a.Pricer).WRITE(), solana.Meta(a.State), a.bossPayer(), solana.Meta(solana.SystemProgramID))
+}
+
+func (a onreAccounts) syncPricer(mainOffer solana.PublicKey) solana.Instruction {
+	return onreInstruction("sync_onyc_pricer_from_main_offer", nil,
+		solana.Meta(a.Pricer).WRITE(), solana.Meta(mainOffer), solana.Meta(a.State), a.bossSigner())
+}
+
+func (a onreAccounts) initializeMarketStats() solana.Instruction {
+	return onreInstruction("initialize_managed_token_market_stats", nil,
+		solana.Meta(a.Managed).WRITE(), solana.Meta(a.MarketStats).WRITE(), solana.Meta(a.State), a.bossPayer(), solana.Meta(solana.SystemProgramID))
+}
+
+func (a onreAccounts) setSupplyExclusions(excluded ...solana.PublicKey) solana.Instruction {
+	accounts := solana.AccountMetaSlice{
+		solana.Meta(a.Managed), solana.Meta(a.Mint), solana.Meta(a.Exclusions).WRITE(),
+		solana.Meta(a.LegacyExclusions).WRITE(), solana.Meta(a.State), a.bossPayer(), solana.Meta(solana.SystemProgramID),
+	}
+	for _, account := range excluded {
+		accounts = append(accounts, solana.Meta(account))
+	}
+	return onreInstruction("set_managed_token_supply_exclusions", nil, accounts...)
+}
+
+func (a onreAccounts) initializePerMintBuffer() solana.Instruction {
+	return onreInstruction("initialize_managed_token_buffer", nil,
+		solana.Meta(a.Managed), solana.Meta(a.Mint), solana.Meta(a.Pricer), solana.Meta(a.Buffer.State).WRITE(),
+		solana.Meta(a.Buffer.ReserveVault).WRITE(), solana.Meta(a.Buffer.ManagementVault).WRITE(), solana.Meta(a.Buffer.PerformanceVault).WRITE(),
+		solana.Meta(a.State), a.bossPayer(), solana.Meta(solana.SystemProgramID))
+}
+
+// switchBuffer takes the mint multisig, or the onreapp program itself when there is none yet,
+// which is how Anchor encodes an absent optional account.
+func (a onreAccounts) switchBuffer(mintMultisig solana.PublicKey) solana.Instruction {
+	return onreInstruction("switch_onyc_buffer_to_per_mint", nil,
+		solana.Meta(a.State).WRITE(), a.bossPayer(), solana.Meta(a.Managed), solana.Meta(a.Mint).WRITE(),
+		solana.Meta(a.MintAuthority), solana.Meta(mintMultisig), solana.Meta(solana.TokenProgramID), solana.Meta(a.Pricer),
+		solana.Meta(a.LegacyBuffer.State).WRITE(), solana.Meta(a.LegacyBuffer.Reserve).WRITE(), solana.Meta(a.LegacyBuffer.Management).WRITE(),
+		solana.Meta(a.LegacyBuffer.Performance).WRITE(), solana.Meta(a.Buffer.State).WRITE(), solana.Meta(a.Buffer.ReserveVault),
+		solana.Meta(a.Buffer.ManagementVault), solana.Meta(a.Buffer.PerformanceVault), solana.Meta(a.Buffer.Reserve).WRITE(),
+		solana.Meta(a.Buffer.Management).WRITE(), solana.Meta(a.Buffer.Performance).WRITE(),
+		solana.Meta(solana.SPLAssociatedTokenAccountProgramID), solana.Meta(solana.SystemProgramID))
+}
+
+func (a onreAccounts) refreshMarketStats(payer solana.PublicKey) solana.Instruction {
+	return onreInstruction("refresh_managed_token_market_stats", nil,
+		solana.Meta(a.State), solana.Meta(a.Managed), solana.Meta(a.Mint), solana.Meta(a.Pricer),
+		solana.Meta(a.MarketStats).WRITE(), solana.Meta(a.LegacyMarketStats).WRITE(), solana.Meta(a.Exclusions),
+		solana.Meta(payer).SIGNER().WRITE(), solana.Meta(solana.SystemProgramID))
+}
+
+func (a onreAccounts) setBridgeSettler(settler solana.PublicKey) solana.Instruction {
+	return onreInstruction("set_managed_token_bridge_settler", settler.Bytes(),
+		solana.Meta(a.Managed).WRITE(), solana.Meta(a.State), a.bossSigner())
+}
+
+// moveMintAuthority hands the mint from the onreapp PDA through the boss to the multisig.
+// The mint has no program minter in between, so callers send all three at once.
+func (a onreAccounts) moveMintAuthority(t *testing.T, mintMultisig solana.PublicKey) []solana.Instruction {
+	t.Helper()
+	setAuthority, err := tokens.SetTokenMintAuthority(solana.TokenProgramID, mintMultisig, a.Mint, a.Boss)
+	require.NoError(t, err)
+	return []solana.Instruction{
+		onreInstruction("transfer_mint_authority_to_boss", nil,
+			a.bossSigner(), solana.Meta(a.State), solana.Meta(a.Mint).WRITE(), solana.Meta(a.MintAuthority), solana.Meta(solana.TokenProgramID)),
+		setAuthority,
+		onreInstruction("enable_managed_token_mint_multisig", nil,
+			solana.Meta(a.Managed).WRITE(), solana.Meta(a.Mint).WRITE(), solana.Meta(a.MintAuthority),
+			solana.Meta(mintMultisig), solana.Meta(a.State), a.bossSigner(), solana.Meta(solana.TokenProgramID)),
+	}
+}
+
+// settlementExtras is the run of accounts the pool forwards to onreapp when it settles.
+func (a onreAccounts) settlementExtras(mintMultisig solana.PublicKey) solana.AccountMetaSlice {
+	return solana.AccountMetaSlice{
+		solana.Meta(onreProgramID),
+		solana.Meta(a.State), solana.Meta(a.Managed), solana.Meta(a.Mint).WRITE(),
+		solana.Meta(a.MintAuthority), solana.Meta(mintMultisig), solana.Meta(solana.TokenProgramID),
+		solana.Meta(a.Buffer.State).WRITE(), solana.Meta(a.Pricer), solana.Meta(a.Buffer.Reserve).WRITE(),
+		solana.Meta(a.Buffer.Management).WRITE(), solana.Meta(a.Buffer.Performance).WRITE(),
+		solana.Meta(a.MarketStats).WRITE(), solana.Meta(a.LegacyMarketStats).WRITE(), solana.Meta(a.Exclusions),
+	}
+}
+
 type onreFixture struct {
-	Mint, MintMultisig, UserTokenAccount solana.PublicKey
-	Buffer, Reserve, MarketStats         solana.PublicKey
-	Extras                               solana.AccountMetaSlice
-	legacyStats, supplyExclusions        solana.PublicKey
-	mainnet, expectFeeAccrual            bool
-	registryAuthority                    solana.PublicKey
-	configureRegistry                    func([]solana.Instruction)
+	onreAccounts
+	MintMultisig, UserTokenAccount solana.PublicKey
+	Extras                         solana.AccountMetaSlice
+	mainnet, expectFeeAccrual      bool
+	registryAuthority              solana.PublicKey
+	configureRegistry              func([]solana.Instruction)
+}
+
+// setBufferSettings takes the settlement accounts with the boss inserted before the
+// market stats, where settlement has its own signer first.
+func (f *onreFixture) setBufferSettings(t *testing.T, settings onreBufferSettings) solana.Instruction {
+	t.Helper()
+	accounts := append(solana.AccountMetaSlice{}, f.Extras[onreExtrasBuffer:onreExtrasMarketStats]...)
+	accounts = append(accounts, f.bossSigner())
+	accounts = append(accounts, f.Extras[onreExtrasMarketStats:]...)
+	return onreInstruction("set_managed_token_buffer_settings", testutils.MustMarshalBorsh(t, settings), accounts...)
+}
+
+// onreSetup builds the synthetic fixture. The bridged mint plays ONyc and assetKey the
+// input mint of its main offer.
+type onreSetup struct {
+	onreReader
+	onreAccounts
+	mintKey, assetKey solana.PrivateKey
+	mainOffer         solana.PublicKey
 }
 
 func newOnreFixture(t *testing.T, ctx context.Context, client *rpc.Client, payer, mint solana.PrivateKey, pool tokens.TokenPool, userFunds uint64) *onreFixture {
 	t.Helper()
-	admin := testutils.Admin
-	boss := admin.PublicKey()
-	bossSigner := solana.Meta(boss).SIGNER()
-	bossPayer := solana.Meta(boss).SIGNER().WRITE()
-	system := solana.Meta(solana.SystemProgramID)
-	tokenProgram := solana.TokenProgramID
-	mintKey := mint.PublicKey()
-	require.Equal(t, mintKey, pool.Mint)
-	require.Equal(t, tokenProgram, pool.Program)
-	send := func(ixs []solana.Instruction, signers ...solana.PrivateKey) {
-		t.Helper()
-		testutils.SendAndConfirm(ctx, t, client, ixs, admin, config.DefaultCommitment, common.AddSigners(signers...))
-	}
-	pda := func(seed string, rest ...[]byte) solana.PublicKey {
-		t.Helper()
-		key, _, err := solana.FindProgramAddress(append([][]byte{[]byte(seed)}, rest...), onreProgramID)
-		require.NoError(t, err)
-		return key
-	}
-	ata := func(owner solana.PublicKey) (solana.Instruction, solana.PublicKey) {
-		t.Helper()
-		ix, address, err := tokens.CreateAssociatedTokenAccount(tokenProgram, mintKey, owner, boss)
-		require.NoError(t, err)
-		return ix, address
+	require.Equal(t, mint.PublicKey(), pool.Mint)
+	require.Equal(t, solana.TokenProgramID, pool.Program)
+	asset := solana.NewWallet().PrivateKey
+	setup := onreSetup{
+		onreReader:   onreReader{t: t, ctx: ctx, client: client},
+		onreAccounts: newOnreAccounts(t, testutils.Admin.PublicKey(), mint.PublicKey()),
+		mintKey:      mint, assetKey: asset,
+		mainOffer: onrePDA(t, onreSeedOffer, asset.PublicKey().Bytes(), mint.PublicKey().Bytes()),
 	}
 
-	// Use the bridged mint as ONyc and a second mint as the legacy offer's input.
-	asset := solana.NewWallet()
-	assetIxs, err := tokens.CreateToken(ctx, tokenProgram, asset.PublicKey(), boss, onreMintDecimals, client, config.DefaultCommitment)
-	require.NoError(t, err)
-	mintIxs, err := tokens.CreateToken(ctx, tokenProgram, mintKey, boss, onreMintDecimals, client, config.DefaultCommitment)
-	require.NoError(t, err)
-	userAtaIx, userAta := ata(payer.PublicKey())
-	excludedAtaIx, excludedAta := ata(boss)
-	userFunding, err := tokens.MintTo(userFunds, tokenProgram, mintKey, userAta, boss)
-	require.NoError(t, err)
-	excludedFunding, err := tokens.MintTo(onreExcludedFunds, tokenProgram, mintKey, excludedAta, boss)
-	require.NoError(t, err)
-	send(append(mintIxs, userAtaIx, excludedAtaIx, userFunding, excludedFunding), mint)
+	userTokenAccount, excluded := setup.createMintAndFund(payer.PublicKey(), userFunds)
+	setup.initializeProgram()
+	setup.registerToken(excluded)
+	setup.createMainOffer()
+	setup.initializeLegacyBuffer()
+	setup.switchToPerMintBuffer()
+	multisig := setup.moveMintAuthorityToMultisig(pool.PoolSigner)
 
-	state := pda("state")
-	mintAuthority := pda("mint_authority")
-	offerAuthority := pda("offer_vault_authority")
-	programData, _, err := solana.FindProgramAddress([][]byte{onreProgramID.Bytes()}, solana.BPFLoaderUpgradeableProgramID)
-	require.NoError(t, err)
-	send(append(assetIxs, onreInstruction("initialize", nil,
-		solana.Meta(state).WRITE(), solana.Meta(mintAuthority).WRITE(),
-		solana.Meta(offerAuthority).WRITE(), bossPayer,
-		solana.Meta(onreProgramID), solana.Meta(programData), solana.Meta(mintKey), system,
-	)), asset.PrivateKey)
+	fixture := &onreFixture{
+		onreAccounts: setup.onreAccounts, MintMultisig: multisig, UserTokenAccount: userTokenAccount,
+		Extras: setup.settlementExtras(multisig),
+	}
+	require.Len(t, fixture.Extras, onreExtrasCount)
+	setup.send([]solana.Instruction{fixture.setBufferSettings(t, onreBufferSettings{GrossAPR: onreGrossAPR, HighWatermarkEnabled: true})})
+	return fixture
+}
 
-	managed := pda("managed_token", mintKey.Bytes())
-	// The canonical USD Pricer uses denomination 0 and instance 0.
-	pricer := pda("pricer", mintKey.Bytes(), []byte{0}, make([]byte, 8))
-	stats := pda("market_stats", mintKey.Bytes())
-	legacyStats := pda("market_stats")
-	exclusions := pda("supply_exclusions", mintKey.Bytes())
-	legacyExclusions := pda("circ_supply_excl_balance")
-	send([]solana.Instruction{
-		onreInstruction("register_managed_token", nil,
-			solana.Meta(mintKey), solana.Meta(managed).WRITE(), solana.Meta(state), bossPayer, system),
-		onreInstruction("create_pricer", make([]byte, 9),
-			solana.Meta(managed), solana.Meta(pricer).WRITE(), solana.Meta(state), bossPayer, system),
-		onreInstruction("initialize_managed_token_market_stats", nil,
-			solana.Meta(managed).WRITE(), solana.Meta(stats).WRITE(), solana.Meta(state), bossPayer, system),
-		onreInstruction("set_managed_token_supply_exclusions", nil,
-			solana.Meta(managed), solana.Meta(mintKey), solana.Meta(exclusions).WRITE(),
-			solana.Meta(legacyExclusions).WRITE(), solana.Meta(state), bossPayer, system, solana.Meta(excludedAta)),
+func (s *onreSetup) send(ixs []solana.Instruction, signers ...solana.PrivateKey) {
+	s.t.Helper()
+	testutils.SendAndConfirm(s.ctx, s.t, s.client, ixs, testutils.Admin, config.DefaultCommitment, common.AddSigners(signers...))
+}
+
+// createMintAndFund mints to the bridge user and to an account excluded from circulating supply.
+func (s *onreSetup) createMintAndFund(user solana.PublicKey, userFunds uint64) (userTokenAccount, excluded solana.PublicKey) {
+	s.t.Helper()
+	ixs, err := tokens.CreateToken(s.ctx, solana.TokenProgramID, s.Mint, s.Boss, onreMintDecimals, s.client, config.DefaultCommitment)
+	require.NoError(s.t, err)
+	createUser, userTokenAccount, err := tokens.CreateAssociatedTokenAccount(solana.TokenProgramID, s.Mint, user, s.Boss)
+	require.NoError(s.t, err)
+	createExcluded, excluded, err := tokens.CreateAssociatedTokenAccount(solana.TokenProgramID, s.Mint, s.Boss, s.Boss)
+	require.NoError(s.t, err)
+	fundUser, err := tokens.MintTo(userFunds, solana.TokenProgramID, s.Mint, userTokenAccount, s.Boss)
+	require.NoError(s.t, err)
+	fundExcluded, err := tokens.MintTo(onreExcludedFunds, solana.TokenProgramID, s.Mint, excluded, s.Boss)
+	require.NoError(s.t, err)
+	s.send(append(ixs, createUser, createExcluded, fundUser, fundExcluded), s.mintKey)
+	return userTokenAccount, excluded
+}
+
+func (s *onreSetup) initializeProgram() {
+	s.t.Helper()
+	ixs, err := tokens.CreateToken(s.ctx, solana.TokenProgramID, s.assetKey.PublicKey(), s.Boss, onreMintDecimals, s.client, config.DefaultCommitment)
+	require.NoError(s.t, err)
+	s.send(append(ixs, onreInstruction("initialize", nil,
+		solana.Meta(s.State).WRITE(), solana.Meta(s.MintAuthority).WRITE(),
+		solana.Meta(onrePDA(s.t, onreSeedOfferAuthority)).WRITE(), s.bossPayer(),
+		solana.Meta(onreProgramID), solana.Meta(onreProgramData(s.t)), solana.Meta(s.Mint), solana.Meta(solana.SystemProgramID),
+	)), s.assetKey)
+}
+
+func (s *onreSetup) registerToken(excluded solana.PublicKey) {
+	s.t.Helper()
+	s.send([]solana.Instruction{
+		s.registerManagedToken(), s.createCanonicalPricer(), s.initializeMarketStats(), s.setSupplyExclusions(excluded),
 	})
+}
 
-	associatedToken := solana.Meta(solana.SPLAssociatedTokenAccountProgramID)
-	token := solana.Meta(tokenProgram)
-	ataFor := func(mint, owner solana.PublicKey) solana.PublicKey {
-		t.Helper()
-		address, _, err := tokens.FindAssociatedTokenAddress(tokenProgram, mint, owner)
-		require.NoError(t, err)
-		return address
-	}
-	mainOffer := pda("offer", asset.PublicKey().Bytes(), mintKey.Bytes())
-	clock, err := onreClock(ctx, client)
-	require.NoError(t, err)
-	// A missing explicit start activates this flat $1 quote at execution time.
-	vector := struct {
+// createMainOffer gives the legacy main offer a flat $1 price and copies it to the Pricer.
+func (s *onreSetup) createMainOffer() {
+	s.t.Helper()
+	asset := s.assetKey.PublicKey()
+	offerAuthority := onrePDA(s.t, onreSeedOfferAuthority)
+	now, err := onreClock(s.ctx, s.client)
+	require.NoError(s.t, err)
+	offerArgs := make([]byte, 2+1+1) // fee_basis_points, needs_approval and allow_permissionless, all zero.
+	vector := testutils.MustMarshalBorsh(s.t, struct {
 		BaseTime, BasePrice, APR, PriceFixDuration uint64
-	}{BaseTime: uint64(clock), BasePrice: 1_000_000_000, PriceFixDuration: 86_400}
-	send([]solana.Instruction{
-		onreInstruction("make_offer", make([]byte, 4),
-			solana.Meta(offerAuthority), solana.Meta(asset.PublicKey()), token,
-			solana.Meta(ataFor(asset.PublicKey(), offerAuthority)).WRITE(), solana.Meta(mintKey),
-			solana.Meta(mainOffer).WRITE(), solana.Meta(state), bossPayer, associatedToken, system),
-		onreInstruction("add_offer_vector", append([]byte{0}, testutils.MustMarshalBorsh(t, vector)...),
-			solana.Meta(mainOffer).WRITE(), solana.Meta(asset.PublicKey()), solana.Meta(mintKey), solana.Meta(state), bossSigner),
-		onreInstruction("set_main_offer", nil, solana.Meta(state).WRITE(), bossSigner, solana.Meta(mainOffer)),
-		onreInstruction("sync_onyc_pricer_from_main_offer", nil,
-			solana.Meta(pricer).WRITE(), solana.Meta(mainOffer), solana.Meta(state), bossSigner),
+	}{BaseTime: uint64(now), BasePrice: onrePriceScale, PriceFixDuration: onreSecondsPerDay})
+	s.send([]solana.Instruction{
+		onreInstruction("make_offer", offerArgs,
+			solana.Meta(offerAuthority), solana.Meta(asset), solana.Meta(solana.TokenProgramID),
+			solana.Meta(onreTokenAccount(s.t, asset, offerAuthority)).WRITE(), solana.Meta(s.Mint),
+			solana.Meta(s.mainOffer).WRITE(), solana.Meta(s.State), s.bossPayer(),
+			solana.Meta(solana.SPLAssociatedTokenAccountProgramID), solana.Meta(solana.SystemProgramID)),
+		// Without an explicit start time the vector activates when this executes.
+		onreInstruction("add_offer_vector", append([]byte{borshNone}, vector...),
+			solana.Meta(s.mainOffer).WRITE(), solana.Meta(asset), solana.Meta(s.Mint), solana.Meta(s.State), s.bossSigner()),
+		onreInstruction("set_main_offer", nil, solana.Meta(s.State).WRITE(), s.bossSigner(), solana.Meta(s.mainOffer)),
+		s.syncPricer(s.mainOffer),
 	})
+}
 
-	legacyBuffer := pda("buffer_state")
-	legacyReserveVault := pda("reserve_vault_authority")
-	legacyManagementVault := pda("configurable_vault", []byte("management_fee"))
-	legacyPerformanceVault := pda("configurable_vault", []byte("performance_fee"))
-	legacyReserve := ataFor(mintKey, legacyReserveVault)
-	legacyManagement := ataFor(mintKey, legacyManagementVault)
-	legacyPerformance := ataFor(mintKey, legacyPerformanceVault)
-	send([]solana.Instruction{
+// initializeLegacyBuffer creates the singleton BUFFER the switch starts from.
+func (s *onreSetup) initializeLegacyBuffer() {
+	s.t.Helper()
+	legacy := s.LegacyBuffer
+	s.send([]solana.Instruction{
 		onreInstruction("initialize_buffer", nil,
-			solana.Meta(state), solana.Meta(legacyBuffer).WRITE(), solana.Meta(legacyReserveVault).WRITE(),
-			solana.Meta(legacyManagementVault).WRITE(), solana.Meta(legacyPerformanceVault).WRITE(), bossPayer,
-			solana.Meta(mintKey), solana.Meta(mainOffer), solana.Meta(legacyReserve).WRITE(),
-			solana.Meta(legacyManagement).WRITE(), solana.Meta(legacyPerformance).WRITE(), token, associatedToken, system),
+			solana.Meta(s.State), solana.Meta(legacy.State).WRITE(), solana.Meta(legacy.ReserveVault).WRITE(),
+			solana.Meta(legacy.ManagementVault).WRITE(), solana.Meta(legacy.PerformanceVault).WRITE(), s.bossPayer(),
+			solana.Meta(s.Mint), solana.Meta(s.mainOffer), solana.Meta(legacy.Reserve).WRITE(),
+			solana.Meta(legacy.Management).WRITE(), solana.Meta(legacy.Performance).WRITE(), solana.Meta(solana.TokenProgramID),
+			solana.Meta(solana.SPLAssociatedTokenAccountProgramID), solana.Meta(solana.SystemProgramID)),
 		onreInstruction("transfer_mint_authority_to_program", nil,
-			bossSigner, solana.Meta(state), solana.Meta(mintKey).WRITE(), solana.Meta(mintAuthority), token),
+			s.bossSigner(), solana.Meta(s.State), solana.Meta(s.Mint).WRITE(), solana.Meta(s.MintAuthority), solana.Meta(solana.TokenProgramID)),
 	})
+}
 
-	buffer := pda("buffer", mintKey.Bytes())
-	reserveVault := pda("buffer_reserve", mintKey.Bytes())
-	managementVault := pda("buffer_management", mintKey.Bytes())
-	performanceVault := pda("buffer_performance", mintKey.Bytes())
-	reserve := ataFor(mintKey, reserveVault)
-	management := ataFor(mintKey, managementVault)
-	performance := ataFor(mintKey, performanceVault)
-	send([]solana.Instruction{
-		onreInstruction("initialize_managed_token_buffer", nil,
-			solana.Meta(managed), solana.Meta(mintKey), solana.Meta(pricer),
-			solana.Meta(buffer).WRITE(), solana.Meta(reserveVault).WRITE(), solana.Meta(managementVault).WRITE(),
-			solana.Meta(performanceVault).WRITE(), solana.Meta(state), bossPayer, system),
-		onreInstruction("switch_onyc_buffer_to_per_mint", nil,
-			solana.Meta(state).WRITE(), bossPayer, solana.Meta(managed), solana.Meta(mintKey).WRITE(),
-			solana.Meta(mintAuthority), solana.Meta(onreProgramID), token, solana.Meta(pricer),
-			solana.Meta(legacyBuffer).WRITE(), solana.Meta(legacyReserve).WRITE(), solana.Meta(legacyManagement).WRITE(),
-			solana.Meta(legacyPerformance).WRITE(), solana.Meta(buffer).WRITE(), solana.Meta(reserveVault),
-			solana.Meta(managementVault), solana.Meta(performanceVault), solana.Meta(reserve).WRITE(),
-			solana.Meta(management).WRITE(), solana.Meta(performance).WRITE(), associatedToken, system),
-		onreInstruction("refresh_managed_token_market_stats", nil,
-			solana.Meta(state), solana.Meta(managed), solana.Meta(mintKey), solana.Meta(pricer),
-			solana.Meta(stats).WRITE(), solana.Meta(legacyStats).WRITE(), solana.Meta(exclusions), bossPayer, system),
-	})
+func (s *onreSetup) switchToPerMintBuffer() {
+	s.t.Helper()
+	s.send([]solana.Instruction{s.initializePerMintBuffer(), s.switchBuffer(onreProgramID), s.refreshMarketStats(s.Boss)})
+}
 
+// moveMintAuthorityToMultisig lets onreapp and the pool mint independently, and lets the
+// pool settle BUFFER.
+func (s *onreSetup) moveMintAuthorityToMultisig(poolSigner solana.PublicKey) solana.PublicKey {
+	s.t.Helper()
 	multisig := solana.NewWallet()
-	multisigIxs, err := tokens.CreateMultisig(ctx, boss, tokenProgram, multisig.PublicKey(), 1,
-		[]solana.PublicKey{mintAuthority, pool.PoolSigner}, client, config.DefaultCommitment)
-	require.NoError(t, err)
-	setAuthority, err := tokens.SetTokenMintAuthority(tokenProgram, multisig.PublicKey(), mintKey, boss)
-	require.NoError(t, err)
-	send(append(multisigIxs,
-		onreInstruction("transfer_mint_authority_to_boss", nil,
-			bossSigner, solana.Meta(state), solana.Meta(mintKey).WRITE(), solana.Meta(mintAuthority), token),
-		setAuthority,
-		onreInstruction("enable_managed_token_mint_multisig", nil,
-			solana.Meta(managed).WRITE(), solana.Meta(mintKey).WRITE(), solana.Meta(mintAuthority),
-			solana.Meta(multisig.PublicKey()), solana.Meta(state), bossSigner, solana.Meta(tokenProgram)),
-		onreInstruction("set_managed_token_bridge_settler", pool.PoolSigner.Bytes(),
-			solana.Meta(managed).WRITE(), solana.Meta(state), bossSigner),
-	), multisig.PrivateKey)
+	ixs, err := tokens.CreateMultisig(s.ctx, s.Boss, solana.TokenProgramID, multisig.PublicKey(), onreMintMultisigThreshold,
+		[]solana.PublicKey{s.MintAuthority, poolSigner}, s.client, config.DefaultCommitment)
+	require.NoError(s.t, err)
+	ixs = append(ixs, s.moveMintAuthority(s.t, multisig.PublicKey())...)
+	s.send(append(ixs, s.setBridgeSettler(poolSigner)), multisig.PrivateKey)
+	return multisig.PublicKey()
+}
 
-	bufferAccounts := solana.AccountMetaSlice{
-		solana.Meta(state), solana.Meta(managed), solana.Meta(mintKey).WRITE(),
-		solana.Meta(mintAuthority), solana.Meta(multisig.PublicKey()), solana.Meta(tokenProgram),
-		solana.Meta(buffer).WRITE(), solana.Meta(pricer), solana.Meta(reserve).WRITE(),
-		solana.Meta(management).WRITE(), solana.Meta(performance).WRITE(),
-	}
-	reportAccounts := solana.AccountMetaSlice{
-		solana.Meta(stats).WRITE(), solana.Meta(legacyStats).WRITE(), solana.Meta(exclusions),
-	}
-	// The preceding accounts are shared by settlement and settings; their position
-	// relative to the signer differs.
-	settingsAccounts := append(append(solana.AccountMetaSlice{}, bufferAccounts...), bossSigner)
-	settingsAccounts = append(settingsAccounts, reportAccounts...)
-	settings := struct {
-		GrossAPR             uint64
-		ManagementFeeBPS     uint16
-		PerformanceFeeBPS    uint16
-		HighWatermarkEnabled bool
-	}{GrossAPR: onreGrossAPR, HighWatermarkEnabled: true}
-	send([]solana.Instruction{onreInstruction("set_managed_token_buffer_settings",
-		testutils.MustMarshalBorsh(t, settings), settingsAccounts...)})
-
-	extras := append(solana.AccountMetaSlice{solana.Meta(onreProgramID)}, bufferAccounts...)
-	extras = append(extras, reportAccounts...)
-	require.Len(t, extras, 15)
-	return &onreFixture{
-		Mint: mintKey, MintMultisig: multisig.PublicKey(), UserTokenAccount: userAta,
-		Buffer: buffer, Reserve: reserve, MarketStats: stats, legacyStats: legacyStats,
-		supplyExclusions: exclusions, Extras: extras,
-	}
+func anchorDiscriminator(preimage string) []byte {
+	hash := sha256.Sum256([]byte(preimage))
+	return hash[:anchorDiscriminatorBytes:anchorDiscriminatorBytes]
 }
 
 func onreInstruction(name string, args []byte, accounts ...*solana.AccountMeta) solana.Instruction {
-	discriminator := sha256.Sum256([]byte("global:" + name))
-	return solana.NewInstruction(onreProgramID, accounts, append(discriminator[:8:8], args...))
+	return solana.NewInstruction(onreProgramID, accounts, append(anchorDiscriminator("global:"+name), args...))
+}
+
+func onrePDA(t *testing.T, seed string, rest ...[]byte) solana.PublicKey {
+	t.Helper()
+	address, _, err := solana.FindProgramAddress(append([][]byte{[]byte(seed)}, rest...), onreProgramID)
+	require.NoError(t, err)
+	return address
+}
+
+// onreProgramData is the loader account that holds onreapp's bytecode and upgrade authority.
+func onreProgramData(t *testing.T) solana.PublicKey {
+	t.Helper()
+	address, _, err := solana.FindProgramAddress([][]byte{onreProgramID.Bytes()}, solana.BPFLoaderUpgradeableProgramID)
+	require.NoError(t, err)
+	return address
+}
+
+func onreTokenAccount(t *testing.T, mint, owner solana.PublicKey) solana.PublicKey {
+	t.Helper()
+	address, _, err := tokens.FindAssociatedTokenAddress(solana.TokenProgramID, mint, owner)
+	require.NoError(t, err)
+	return address
 }
 
 func onreClock(ctx context.Context, client *rpc.Client) (int64, error) {
@@ -242,18 +489,28 @@ func onreClock(ctx context.Context, client *rpc.Client) (int64, error) {
 	return clock.UnixTimestamp, nil
 }
 
-type onrePricingVector struct {
-	StartTime, BaseTime, BasePrice, APR, PriceFixDuration uint64
+// onreReader reads accounts from the local validator.
+type onreReader struct {
+	t      *testing.T
+	ctx    context.Context
+	client *rpc.Client
 }
 
-type onreMarketStats struct {
-	APY, CirculatingSupply, NAV uint64
-	NAVAdjustment               int64
-	TVL                         uint64
-	LastUpdatedAt               int64
-	LastUpdatedSlot             uint64
+// readAccount decodes an Anchor account into dest.
+func (r onreReader) readAccount(address solana.PublicKey, dest any) {
+	r.t.Helper()
+	require.NoError(r.t, common.GetAccountDataBorshIntoAnchor(r.ctx, r.client, address, config.DefaultCommitment, dest), "account %s", address)
 }
 
+func (r onreReader) readTokenBalance(account solana.PublicKey) uint64 {
+	r.t.Helper()
+	_, balance, err := tokens.TokenBalance(r.ctx, r.client, account, config.DefaultCommitment)
+	require.NoError(r.t, err, "token account %s", account)
+	return uint64(balance)
+}
+
+// onreSnapshot is the state a bridge transfer may change. The BUFFER arrays hold the
+// reserve, the management fee and the performance fee, in that order.
 type onreSnapshot struct {
 	Supply, UserBalance, PreviousSupply         uint64
 	BufferBalances                              [3]uint64
@@ -262,75 +519,68 @@ type onreSnapshot struct {
 	ManagementFeeBPS, PerformanceFeeBPS         uint16
 	HighWatermarkEnabled                        bool
 	LastAccrualTimestamp                        int64
-	PricingVectors                              [10]onrePricingVector
+	PricingVectors                              [onreMaxVectors]onrePricingVector
 	MarketStats, LegacyMarketStats              onreMarketStats
 	ExcludedSupply, ExcludedTokenAccountBalance uint64
 }
 
 func (f *onreFixture) snapshot(t *testing.T, ctx context.Context, client *rpc.Client) onreSnapshot {
 	t.Helper()
-	commitment := config.DefaultCommitment
-	decimals, supply, err := tokens.TokenSupply(ctx, client, f.Mint, commitment)
+	reader := onreReader{t: t, ctx: ctx, client: client}
+	decimals, supply, err := tokens.TokenSupply(ctx, client, f.Mint, config.DefaultCommitment)
 	require.NoError(t, err)
 	require.EqualValues(t, onreMintDecimals, decimals)
-	_, user, err := tokens.TokenBalance(ctx, client, f.UserTokenAccount, commitment)
-	require.NoError(t, err)
+	snapshot := onreSnapshot{Supply: uint64(supply), UserBalance: reader.readTokenBalance(f.UserTokenAccount)}
+	f.snapshotBuffer(reader, &snapshot)
+	f.snapshotPricer(reader, &snapshot)
+	reader.readAccount(f.MarketStats, &snapshot.MarketStats)
+	reader.readAccount(f.LegacyMarketStats, &snapshot.LegacyMarketStats)
+	f.snapshotExclusions(reader, &snapshot)
+	return snapshot
+}
 
-	// Decode the Borsh prefix of each Anchor account through the fields under test.
-	var buffer struct {
-		Mint, ReserveVault, ManagementVault, PerformanceVault solana.PublicKey
-		PreviousSupply, HighWatermark                         uint64
-		LastAccrualTimestamp                                  int64
-		GrossAPR                                              uint64
-		ManagementFeeBPS, PerformanceFeeBPS                   uint16
-		HighWatermarkEnabled                                  bool
-	}
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.Buffer, commitment, &buffer))
+func (f *onreFixture) snapshotBuffer(reader onreReader, snapshot *onreSnapshot) {
+	t := reader.t
+	t.Helper()
+	var buffer onreBufferState
+	reader.readAccount(f.Buffer.State, &buffer)
 	require.Equal(t, f.Mint, buffer.Mint)
-	snapshot := onreSnapshot{
-		Supply: uint64(supply), UserBalance: uint64(user), PreviousSupply: buffer.PreviousSupply,
-		HighWatermark: buffer.HighWatermark, LastAccrualTimestamp: buffer.LastAccrualTimestamp,
-		GrossAPR: buffer.GrossAPR, ManagementFeeBPS: buffer.ManagementFeeBPS,
-		PerformanceFeeBPS: buffer.PerformanceFeeBPS, HighWatermarkEnabled: buffer.HighWatermarkEnabled,
-	}
+	snapshot.PreviousSupply = buffer.PreviousSupply
+	snapshot.HighWatermark = buffer.HighWatermark
+	snapshot.LastAccrualTimestamp = buffer.LastAccrualTimestamp
+	snapshot.GrossAPR = buffer.Settings.GrossAPR
+	snapshot.ManagementFeeBPS = buffer.Settings.ManagementFeeBPS
+	snapshot.PerformanceFeeBPS = buffer.Settings.PerformanceFeeBPS
+	snapshot.HighWatermarkEnabled = buffer.Settings.HighWatermarkEnabled
 	for i, vault := range [3]solana.PublicKey{buffer.ReserveVault, buffer.ManagementVault, buffer.PerformanceVault} {
-		ata, _, err := tokens.FindAssociatedTokenAddress(solana.TokenProgramID, f.Mint, vault)
-		require.NoError(t, err)
-		_, balance, err := tokens.TokenBalance(ctx, client, ata, commitment)
-		require.NoError(t, err)
-		snapshot.BufferTokenAccounts[i] = ata
-		snapshot.BufferBalances[i] = uint64(balance)
+		account := onreTokenAccount(t, f.Mint, vault)
+		snapshot.BufferTokenAccounts[i] = account
+		snapshot.BufferBalances[i] = reader.readTokenBalance(account)
 	}
-	require.Equal(t, f.Reserve, snapshot.BufferTokenAccounts[0])
-	pricerAddress, _, err := solana.FindProgramAddress([][]byte{[]byte("pricer"), f.Mint.Bytes(), {0}, make([]byte, 8)}, onreProgramID)
-	require.NoError(t, err)
-	var pricer struct {
-		InstanceID   uint64
-		Mint         solana.PublicKey
-		Denomination uint8
-		Vectors      [10]onrePricingVector
-	}
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, pricerAddress, commitment, &pricer))
+	require.Equal(t, f.Buffer.Reserve, snapshot.BufferTokenAccounts[0])
+}
+
+func (f *onreFixture) snapshotPricer(reader onreReader, snapshot *onreSnapshot) {
+	t := reader.t
+	t.Helper()
+	var pricer onrePricer
+	reader.readAccount(f.Pricer, &pricer)
 	require.Equal(t, f.Mint, pricer.Mint)
 	require.Zero(t, pricer.InstanceID)
 	require.Zero(t, pricer.Denomination)
 	snapshot.PricingVectors = pricer.Vectors
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.MarketStats, commitment, &snapshot.MarketStats))
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.legacyStats, commitment, &snapshot.LegacyMarketStats))
-	var exclusions struct {
-		Mint           solana.PublicKey
-		TokenAccounts  [20]solana.PublicKey
-		Count          uint8
-		ExcludedAmount uint64
-	}
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, client, f.supplyExclusions, commitment, &exclusions))
+}
+
+// snapshotExclusions records both the cached excluded supply and the balances behind it.
+func (f *onreFixture) snapshotExclusions(reader onreReader, snapshot *onreSnapshot) {
+	t := reader.t
+	t.Helper()
+	var exclusions onreSupplyExclusions
+	reader.readAccount(f.Exclusions, &exclusions)
 	require.Equal(t, f.Mint, exclusions.Mint)
 	require.LessOrEqual(t, int(exclusions.Count), len(exclusions.TokenAccounts))
-	snapshot.ExcludedSupply = exclusions.ExcludedAmount
+	snapshot.ExcludedSupply = exclusions.Amount
 	for _, account := range exclusions.TokenAccounts[:exclusions.Count] {
-		_, balance, err := tokens.TokenBalance(ctx, client, account, commitment)
-		require.NoError(t, err)
-		snapshot.ExcludedTokenAccountBalance += uint64(balance)
+		snapshot.ExcludedTokenAccountBalance += reader.readTokenBalance(account)
 	}
-	return snapshot
 }

@@ -31,7 +31,34 @@ import (
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/tokens"
 )
 
-const onreBridgeAmount = 1_000_000_000
+const onreBridgeAmount = 1_000_000_000 // 1 ONyc in every transfer.
+
+const (
+	// onreapp accrues BUFFER per whole second, so a transfer waits for the clock to pass
+	// the last accrual.
+	onreClockTimeout = 15 * time.Second
+	onreClockPoll    = 200 * time.Millisecond
+	// Covers the settlement, the BUFFER mints and the ramp. Successful runs use 260,000 to 400,000.
+	onreBridgeComputeUnits = 600_000
+	// Interface 1 makes CCIP forward the pool lookup table's extra entries, which the
+	// settlement needs (see "Pool interface: v1 only" in ccip/README.md).
+	onrePoolInterfaceV1 = 1
+	// One signature satisfies the local committee verifier.
+	onreVerifierThreshold = 1
+	// Version of protocol.TokenTransfer inside a CCIP v2 message.
+	ccipTokenTransferVersion = 1
+)
+
+// The ABI pads a 20-byte EVM address with zeros on the left to a 32-byte word.
+const (
+	evmWordBytes      = 32
+	evmAddressBytes   = 20
+	evmAddressPadding = evmWordBytes - evmAddressBytes
+)
+
+// onreWritableIndexes are the writable pool lookup table entries: upstream's pool token
+// account (4) and mint (7), then the settlement accounts marked writable in ccip/README.md.
+var onreWritableIndexes = []uint8{4, 7, 13, 17, 19, 20, 21, 22, 23}
 
 type submitOnreBridge func(*testing.T, onreSnapshot, ccip.ResolveAccountsResult, ...solana.Instruction) *rpc.GetTransactionResult
 
@@ -40,7 +67,7 @@ func TestOnReBridge(t *testing.T) {
 	registerOnrePool(t, env, fixture, &pool, config.EVMToken0AddressBytes, config.EVMRemotePoolAddressBytesTrim)
 	submit := prepareOnreBridge(t, env, pool)
 	t.Run("router v2 burns after settlement", func(t *testing.T) {
-		sendOnreBridge(t, env, fixture, pool, submit, env.ValidEvmRawReceiverAddress[:], config.EVMToken0AddressBytes[12:])
+		sendOnreBridge(t, env, fixture, pool, submit, env.ValidEvmRawReceiverAddress[:], config.EVMToken0AddressBytes[evmAddressPadding:])
 	})
 	t.Run("offramp v2 mints through multisig after settlement", func(t *testing.T) {
 		extraData := tokens.ToBigEndianU256(onreMintDecimals)
@@ -83,7 +110,7 @@ func prepareOnreBridge(t *testing.T, env *testutils.TestEnv, pool tokens.TokenPo
 	signerConfig, err := ccip.ResolveCVSetSignerConfigAccounts(ctx, env.Client, config.CommitteeVerifierProgram,
 		committee_verifier.SetSignerConfigParams{
 			SourceChainSelector: config.EvmChainSelector,
-			Threshold:           1,
+			Threshold:           onreVerifierThreshold,
 			Signers:             env.SignerAddresses,
 		}, testutils.Admin.PublicKey(), logger.Test(t))
 	require.NoError(t, err)
@@ -102,10 +129,10 @@ func prepareOnreBridge(t *testing.T, env *testutils.TestEnv, pool tokens.TokenPo
 		require.Eventually(t, func() bool {
 			now, err := onreClock(ctx, env.Client)
 			return err == nil && now > before.LastAccrualTimestamp
-		}, 15*time.Second, 200*time.Millisecond)
+		}, onreClockTimeout, onreClockPoll)
 
 		instructions = append(instructions, resolved.Ix)
-		return testutils.SendAndConfirmWithLookupTables(ctx, t, env.Client, instructions, user, config.DefaultCommitment, lookupTables, common.AddComputeUnitLimit(600_000))
+		return testutils.SendAndConfirmWithLookupTables(ctx, t, env.Client, instructions, user, config.DefaultCommitment, lookupTables, common.AddComputeUnitLimit(onreBridgeComputeUnits))
 	}
 }
 
@@ -143,27 +170,31 @@ func sendOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, 
 	require.NotEmpty(t, sent.EncodedMessage)
 	decoded, err := protocol.DecodeMessage(sent.EncodedMessage)
 	require.NoError(t, err)
-	require.Equal(t, protocol.ChainSelector(config.SvmChainSelector), decoded.SourceChainSelector)
-	require.Equal(t, user.PublicKey().Bytes(), []byte(decoded.Sender))
-	require.Equal(t, protocol.ChainSelector(config.EvmChainSelector), decoded.DestChainSelector)
-	require.Equal(t, message.Receiver, []byte(decoded.Receiver))
-	transfer := decoded.TokenTransfer
+	assertOnreSentMessage(t, pool, decoded, receiver, destToken)
+
+	assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client), onreBridgeBurn())
+	require.Zero(t, env.GetBalance(pool.PoolTokenAccount))
+	require.Equal(t, eth.Keccak256(sent.EncodedMessage), sent.MessageId[:], "Router event message ID")
+	return decoded, sent.EncodedMessage, sent.MessageId
+}
+
+func assertOnreSentMessage(t *testing.T, pool tokens.TokenPool, message *protocol.Message, receiver, destToken []byte) {
+	t.Helper()
+	require.Equal(t, protocol.ChainSelector(config.SvmChainSelector), message.SourceChainSelector)
+	require.Equal(t, testutils.User.PublicKey().Bytes(), []byte(message.Sender))
+	require.Equal(t, protocol.ChainSelector(config.EvmChainSelector), message.DestChainSelector)
+	require.Equal(t, receiver, []byte(message.Receiver))
+	transfer := message.TokenTransfer
 	require.NotNil(t, transfer)
-	require.Equal(t, uint8(1), transfer.Version)
+	require.Equal(t, uint8(ccipTokenTransferVersion), transfer.Version)
 	require.Equal(t, big.NewInt(onreBridgeAmount), transfer.Amount)
 	require.Equal(t, pool.PoolConfig.Bytes(), []byte(transfer.SourcePoolAddress))
 	require.Equal(t, pool.Mint.Bytes(), []byte(transfer.SourceTokenAddress))
 	// The v2 EVM lane trims the ABI-padded token address to its 20-byte protocol width.
 	require.Equal(t, destToken, []byte(transfer.DestTokenAddress))
-	require.Equal(t, message.Receiver, []byte(transfer.TokenReceiver))
+	require.Equal(t, receiver, []byte(transfer.TokenReceiver))
 	decimals := tokens.ToBigEndianU256(onreMintDecimals)
 	require.Equal(t, decimals[:], []byte(transfer.ExtraData))
-
-	assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client),
-		config.CcipRouterProgram, "LockOrBurnTokens", token.Instruction_Burn, -onreBridgeAmount)
-	require.Zero(t, env.GetBalance(pool.PoolTokenAccount))
-	require.Equal(t, eth.Keccak256(sent.EncodedMessage), sent.MessageId[:], "Router event message ID")
-	return decoded, sent.EncodedMessage, sent.MessageId
 }
 
 func receiveOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool tokens.TokenPool,
@@ -172,7 +203,7 @@ func receiveOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixtur
 	ctx := env.Ctx()
 	user := testutils.User
 	messageID := [32]byte(eth.Keccak256(encoded))
-	verification, err := testutils.SignCommitteeVerifierMessage(messageID, env.Signers, 1)
+	verification, err := testutils.SignCommitteeVerifierMessage(messageID, env.Signers, onreVerifierThreshold)
 	require.NoError(t, err)
 	inputs := ccip_offramp.ExecutionInputsV2{
 		EncodedMessage:  encoded,
@@ -191,16 +222,23 @@ func receiveOnreBridge(t *testing.T, env *testutils.TestEnv, fixture *onreFixtur
 	require.Equal(t, user.PublicKey(), event.Recipient)
 	require.Equal(t, uint64(onreBridgeAmount), event.Amount)
 
-	assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client),
-		config.CcipOfframpProgram, "ReleaseOrMintTokens", token.Instruction_MintTo, onreBridgeAmount)
+	assertOnreBridge(t, fixture, pool, result, before, fixture.snapshot(t, ctx, env.Client), onreBridgeMint())
 	return result
 }
 
 func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool *tokens.TokenPool, remoteToken, remotePool []byte) {
 	t.Helper()
+	initializeOnrePool(t, env, pool, remoteToken, remotePool)
+	setupOnrePoolLookupTable(t, env, fixture, pool)
+	authority := registerOnrePoolInRouter(t, env, fixture, pool)
+	assertOnrePoolRegistration(t, env, pool, authority)
+}
+
+// initializeOnrePool creates the pool's state and token account and connects the remote chain.
+func initializeOnrePool(t *testing.T, env *testutils.TestEnv, pool *tokens.TokenPool, remoteToken, remotePool []byte) {
+	t.Helper()
 	ctx := env.Ctx()
 	admin := testutils.Admin
-	registryAdmin := testutils.CcipAdmin
 	selector := uint64(config.EvmChainSelector)
 
 	programData := testutils.GetProgramDataAddress(ctx, t, env.Client, pool.PoolProgram)
@@ -222,7 +260,11 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 		pool.PoolConfig, pool.Chain[selector], admin.PublicKey(), solana.SystemProgramID)
 	require.NoError(t, err)
 	testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{initPool, createPoolATA, initRemote, appendRemote}, admin, config.DefaultCommitment)
+}
 
+// setupOnrePoolLookupTable appends the settlement accounts to upstream's entries.
+func setupOnrePoolLookupTable(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool *tokens.TokenPool) {
+	t.Helper()
 	upstreamEntries := len(pool.ToTokenPoolEntries())
 	for index, meta := range fixture.Extras {
 		if meta.IsWritable {
@@ -230,13 +272,20 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 		}
 		pool.AdditionalAccounts = append(pool.AdditionalAccounts, meta.PublicKey)
 	}
-	require.Equal(t, []uint8{4, 7, 13, 17, 19, 20, 21, 22, 23}, pool.WritableIndexes)
+	require.Equal(t, onreWritableIndexes, pool.WritableIndexes)
 	require.Contains(t, pool.AdditionalAccounts, fixture.MintMultisig)
-	require.NoError(t, pool.SetupLookupTable(ctx, env.Client, admin))
-	table, err := common.GetAddressLookupTable(ctx, env.Client, pool.PoolLookupTable)
+	require.NoError(t, pool.SetupLookupTable(env.Ctx(), env.Client, testutils.Admin))
+	table, err := common.GetAddressLookupTable(env.Ctx(), env.Client, pool.PoolLookupTable)
 	require.NoError(t, err)
 	require.Equal(t, pool.ToTokenPoolEntries(), table)
+}
 
+// registerOnrePoolInRouter returns the token's administrator in the CCIP token admin registry.
+func registerOnrePoolInRouter(t *testing.T, env *testutils.TestEnv, fixture *onreFixture, pool *tokens.TokenPool) solana.PublicKey {
+	t.Helper()
+	ctx := env.Ctx()
+	admin := testutils.Admin
+	registryAdmin := testutils.CcipAdmin
 	authority := admin.PublicKey()
 	if fixture.configureRegistry != nil {
 		authority = fixture.registryAuthority
@@ -253,7 +302,7 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 	setInterface, err := ccip_router.NewSetPoolInterfaceImplementationInstruction(
 		ccip_router.SetPoolInterfaceImplementationParams{
 			Mint:              pool.Mint,
-			InterfaceVersion:  1,
+			InterfaceVersion:  onrePoolInterfaceV1,
 			AccountResolution: ccip_router.ResolutionType_NoResolution,
 		}, config.RouterConfigPDA, pool.AdminRegistryPDA, authority,
 		config.RouterEventAuthorityPDA, config.CcipRouterProgram)
@@ -265,23 +314,29 @@ func registerOnrePool(t *testing.T, env *testutils.TestEnv, fixture *onreFixture
 		testutils.SendAndConfirm(ctx, t, env.Client, []solana.Instruction{propose}, registryAdmin, config.DefaultCommitment)
 		fixture.configureRegistry([]solana.Instruction{accept, setPool, setInterface})
 	}
+	return authority
+}
+
+func assertOnrePoolRegistration(t *testing.T, env *testutils.TestEnv, pool *tokens.TokenPool, authority solana.PublicKey) {
+	t.Helper()
 	var registry ccip_router.TokenAdminRegistry
-	require.NoError(t, common.GetAccountDataBorshIntoAnchor(ctx, env.Client, pool.AdminRegistryPDA, config.DefaultCommitment, &registry))
+	require.NoError(t, common.GetAccountDataBorshIntoAnchor(env.Ctx(), env.Client, pool.AdminRegistryPDA, config.DefaultCommitment, &registry))
 	require.Equal(t, authority, registry.Administrator)
 	require.True(t, registry.PendingAdministrator.IsZero())
 	require.Equal(t, pool.Mint, registry.Mint)
 	require.Equal(t, pool.PoolLookupTable, registry.LookupTable)
-	require.EqualValues(t, 1, registry.InterfaceVersion)
+	require.EqualValues(t, onrePoolInterfaceV1, registry.InterfaceVersion)
 	require.False(t, registry.AccountResolutionEnabled)
 }
 
+// onreEVMAddress returns the 20-byte form of an EVM address that may arrive as an ABI word.
 func onreEVMAddress(t *testing.T, address []byte) []byte {
 	t.Helper()
-	if len(address) == 32 {
-		require.Equal(t, make([]byte, 12), address[:12])
-		address = address[12:]
+	if len(address) == evmWordBytes {
+		require.Equal(t, make([]byte, evmAddressPadding), address[:evmAddressPadding])
+		address = address[evmAddressPadding:]
 	}
-	require.Len(t, address, 20)
+	require.Len(t, address, evmAddressBytes)
 	return address
 }
 
@@ -301,7 +356,7 @@ func onreInboundMessage(t *testing.T, message protocol.Message, mint, receiver s
 	message.DestBlob = destBlob
 	message.DestBlobLength = uint16(len(destBlob))
 	message.TokenTransfer = &protocol.TokenTransfer{
-		Version:                  1,
+		Version:                  ccipTokenTransferVersion,
 		Amount:                   new(big.Int).SetUint64(amount),
 		SourcePoolAddress:        sourcePool,
 		SourcePoolAddressLength:  uint8(len(sourcePool)),
@@ -320,91 +375,46 @@ func onreInboundMessage(t *testing.T, message protocol.Message, mint, receiver s
 	return encoded
 }
 
-func assertOnreBridge(t *testing.T, fixture *onreFixture, pool tokens.TokenPool, result *rpc.GetTransactionResult, before, after onreSnapshot,
-	ramp solana.PublicKey, poolInstruction string, tokenOpcode byte, bridgeDelta int64) {
-	t.Helper()
+// onreBridgeSide is what one direction of the bridge looks like on Solana.
+type onreBridgeSide struct {
+	ramp            solana.PublicKey
+	poolInstruction string
+	supplyChange    byte // BridgeSupplyChange variant (instructions/managed_buffer/settle.rs)
+	tokenOpcode     byte
+	userDelta       int64
+}
 
-	logs := result.Meta.LogMessages
-	for _, entry := range []string{
-		"Program " + ramp.String() + " invoke [1]",
-		"Program " + pool.PoolProgram.String() + " invoke [2]",
-		"Program log: Instruction: " + poolInstruction,
-		"Program " + fixture.Extras[0].PublicKey.String() + " invoke [3]",
-		"Program log: Instruction: SettleManagedTokenBufferForBridge",
-		"Program " + fixture.Extras[0].PublicKey.String() + " success",
-		"Program " + pool.Program.String() + " invoke [3]",
-		"Program " + pool.PoolProgram.String() + " success",
-	} {
-		i := slices.Index(logs, entry)
-		require.NotEqual(t, -1, i, "expected log in sequence: %s\n%v", entry, result.Meta.LogMessages)
-		logs = logs[i+1:]
+const (
+	onreSupplyChangeMint = byte(0)
+	onreSupplyChangeBurn = byte(1)
+)
+
+func onreBridgeBurn() onreBridgeSide {
+	return onreBridgeSide{
+		ramp: config.CcipRouterProgram, poolInstruction: "LockOrBurnTokens",
+		supplyChange: onreSupplyChangeBurn, tokenOpcode: token.Instruction_Burn, userDelta: -onreBridgeAmount,
 	}
+}
 
-	accrual := assertOnreAccounting(t, fixture, before, after, result.Slot, bridgeDelta)
+func onreBridgeMint() onreBridgeSide {
+	return onreBridgeSide{
+		ramp: config.CcipOfframpProgram, poolInstruction: "ReleaseOrMintTokens",
+		supplyChange: onreSupplyChangeMint, tokenOpcode: token.Instruction_MintTo, userDelta: onreBridgeAmount,
+	}
+}
+
+// assertOnreBridge checks that the pool settled BUFFER before it changed the supply, and
+// that balances, supply and market stats moved by the bridge amount plus the accrual.
+func assertOnreBridge(t *testing.T, fixture *onreFixture, pool tokens.TokenPool, result *rpc.GetTransactionResult,
+	before, after onreSnapshot, side onreBridgeSide) {
+	t.Helper()
+	assertOnreBridgeLogs(t, pool, result.Meta.LogMessages, side)
+	accrual := assertOnreAccounting(t, fixture, before, after, result.Slot, side.userDelta)
 	tx, err := result.Transaction.GetTransaction()
 	require.NoError(t, err)
-	keys := common.GetAllKeys(tx, result.Meta)
-	accountKeys := func(indices []uint16) []solana.PublicKey {
-		accounts := make([]solana.PublicKey, len(indices))
-		for i, index := range indices {
-			accounts[i] = keys[index]
-		}
-		return accounts
-	}
-	mintAuthority, _, err := solana.FindProgramAddress([][]byte{[]byte("mint_authority")}, onreProgramID)
-	require.NoError(t, err)
-	settledSupplyChange := byte(0)
-	bridgeAccounts := []solana.PublicKey{pool.Mint, fixture.UserTokenAccount, fixture.MintMultisig, pool.PoolSigner}
-	if tokenOpcode == token.Instruction_Burn {
-		settledSupplyChange = 1
-		bridgeAccounts = []solana.PublicKey{pool.PoolTokenAccount, pool.Mint, pool.PoolSigner}
-	}
-	settleData, err := onreInstruction("settle_managed_token_buffer_for_bridge",
-		binary.LittleEndian.AppendUint64([]byte{settledSupplyChange}, onreBridgeAmount)).Data()
-	require.NoError(t, err)
-	settleAccounts := []solana.PublicKey{pool.PoolSigner}
-	for _, account := range fixture.Extras[1:] {
-		settleAccounts = append(settleAccounts, account.PublicKey)
-	}
-	expectedMints := make(map[solana.PublicKey]uint64, len(accrual))
-	for i, amount := range accrual {
-		if amount > 0 {
-			expectedMints[after.BufferTokenAccounts[i]] = amount
-		}
-	}
-	settled, bridged := false, false
-	for _, group := range result.Meta.InnerInstructions {
-		if keys[tx.Message.Instructions[group.Index].ProgramIDIndex] != ramp {
-			continue
-		}
-		for _, ix := range group.Instructions {
-			switch {
-			case keys[ix.ProgramIDIndex] == onreProgramID && ix.StackHeight == 3:
-				require.False(t, settled, "expected exactly one OnRe settlement CPI")
-				require.Equal(t, settleData, []byte(ix.Data))
-				require.Equal(t, settleAccounts, accountKeys(ix.Accounts))
-				settled = true
-			case keys[ix.ProgramIDIndex] == pool.Program && ix.StackHeight == 4 && len(ix.Data) == 10 && ix.Data[0] == token.Instruction_MintToChecked:
-				require.True(t, settled && !bridged, "BUFFER accrual must run inside bridge settlement")
-				accounts := accountKeys(ix.Accounts)
-				require.Len(t, accounts, 4)
-				require.Equal(t, []solana.PublicKey{pool.Mint, accounts[1], fixture.MintMultisig, mintAuthority}, accounts)
-				amount, expected := expectedMints[accounts[1]]
-				require.True(t, expected, "unexpected BUFFER mint to %s", accounts[1])
-				require.Equal(t, amount, binary.LittleEndian.Uint64(ix.Data[1:9]))
-				require.EqualValues(t, onreMintDecimals, ix.Data[9])
-				delete(expectedMints, accounts[1])
-			case keys[ix.ProgramIDIndex] == pool.Program && ix.StackHeight == 3 && len(ix.Data) == 9 && ix.Data[0] == tokenOpcode:
-				require.True(t, settled, "bridge supply change ran before OnRe settlement")
-				require.False(t, bridged, "expected exactly one bridge supply change")
-				require.Equal(t, uint64(onreBridgeAmount), binary.LittleEndian.Uint64(ix.Data[1:]))
-				require.Equal(t, bridgeAccounts, accountKeys(ix.Accounts))
-				bridged = true
-			}
-		}
-	}
-	require.True(t, bridged, "expected the pool's SPL bridge mint or burn CPI")
-	require.Empty(t, expectedMints, "expected every nonzero BUFFER mint through the multisig")
+	expected := expectedOnreBridgeCPIs(t, fixture, pool, side, after.BufferTokenAccounts, accrual)
+	expected.assert(t, onreRampCPIs(tx, result.Meta, side.ramp))
+
 	raw, err := tx.MarshalBinary()
 	require.NoError(t, err)
 	lookups := tx.Message.GetAddressTableLookups()
@@ -415,6 +425,164 @@ func assertOnreBridge(t *testing.T, fixture *onreFixture, pool tokens.TokenPool,
 		len(lookups), lookups.NumLookups(), before.Supply, after.Supply, accrual[0], accrual[1], accrual[2], after.ExcludedSupply, after.MarketStats.CirculatingSupply)
 }
 
+// assertOnreBridgeLogs checks the order ramp, pool, settlement, token program.
+func assertOnreBridgeLogs(t *testing.T, pool tokens.TokenPool, allLogs []string, side onreBridgeSide) {
+	t.Helper()
+	logs := allLogs
+	for _, entry := range []string{
+		"Program " + side.ramp.String() + " invoke [1]",
+		"Program " + pool.PoolProgram.String() + " invoke [2]",
+		"Program log: Instruction: " + side.poolInstruction,
+		"Program " + onreProgramID.String() + " invoke [3]",
+		"Program log: Instruction: SettleManagedTokenBufferForBridge",
+		"Program " + onreProgramID.String() + " success",
+		"Program " + pool.Program.String() + " invoke [3]",
+		"Program " + pool.PoolProgram.String() + " success",
+	} {
+		i := slices.Index(logs, entry)
+		require.NotEqual(t, -1, i, "expected log in sequence: %s\n%v", entry, allLogs)
+		logs = logs[i+1:]
+	}
+}
+
+// Stack heights of the CPIs under a ramp: ramp (1), pool (2), then whatever the pool calls.
+const (
+	onreStackPoolCPI       = 3 // The settlement, and the pool's own mint or burn.
+	onreStackSettlementCPI = 4 // BUFFER mints that onreapp makes while it settles.
+)
+
+// SPL Token encodes these instructions as an opcode, a u64 amount and, when checked, the decimals.
+const (
+	splAmountOffset  = 1
+	splDecimalOffset = splAmountOffset + 8
+	splMintBurnBytes = splDecimalOffset
+	splCheckedBytes  = splDecimalOffset + 1
+)
+
+// onreCPI is an inner instruction with its account indexes resolved.
+type onreCPI struct {
+	program     solana.PublicKey
+	stackHeight uint16
+	accounts    []solana.PublicKey
+	data        []byte
+}
+
+// onreRampCPIs lists every CPI made under the transaction's ramp instruction, in execution order.
+func onreRampCPIs(tx *solana.Transaction, meta *rpc.TransactionMeta, ramp solana.PublicKey) []onreCPI {
+	keys := common.GetAllKeys(tx, meta)
+	var cpis []onreCPI
+	for _, group := range meta.InnerInstructions {
+		if keys[tx.Message.Instructions[group.Index].ProgramIDIndex] != ramp {
+			continue
+		}
+		for _, ix := range group.Instructions {
+			accounts := make([]solana.PublicKey, len(ix.Accounts))
+			for i, index := range ix.Accounts {
+				accounts[i] = keys[index]
+			}
+			cpis = append(cpis, onreCPI{program: keys[ix.ProgramIDIndex], stackHeight: ix.StackHeight, accounts: accounts, data: ix.Data})
+		}
+	}
+	return cpis
+}
+
+func (c onreCPI) isSettlement() bool {
+	return c.program == onreProgramID && c.stackHeight == onreStackPoolCPI
+}
+
+func (c onreCPI) isBufferMint(tokenProgram solana.PublicKey) bool {
+	return c.program == tokenProgram && c.stackHeight == onreStackSettlementCPI &&
+		len(c.data) == splCheckedBytes && c.data[0] == token.Instruction_MintToChecked
+}
+
+func (c onreCPI) isBridgeSupplyChange(tokenProgram solana.PublicKey, opcode byte) bool {
+	return c.program == tokenProgram && c.stackHeight == onreStackPoolCPI &&
+		len(c.data) == splMintBurnBytes && c.data[0] == opcode
+}
+
+func (c onreCPI) splAmount() uint64 {
+	return binary.LittleEndian.Uint64(c.data[splAmountOffset:splDecimalOffset])
+}
+
+// onreBridgeCPIs are the CPIs one bridge transfer must make: the settlement, the BUFFER
+// mints inside it, then the pool's own mint or burn.
+type onreBridgeCPIs struct {
+	tokenProgram, mint, mintMultisig, mintAuthority solana.PublicKey
+
+	settleData     []byte
+	settleAccounts []solana.PublicKey
+	bufferMints    map[solana.PublicKey]uint64 // Destination token account to amount.
+	tokenOpcode    byte
+	tokenAccounts  []solana.PublicKey
+}
+
+func expectedOnreBridgeCPIs(t *testing.T, fixture *onreFixture, pool tokens.TokenPool, side onreBridgeSide,
+	bufferTokenAccounts [3]solana.PublicKey, accrual [3]uint64) onreBridgeCPIs {
+	t.Helper()
+	settleData, err := onreInstruction("settle_managed_token_buffer_for_bridge",
+		binary.LittleEndian.AppendUint64([]byte{side.supplyChange}, onreBridgeAmount)).Data()
+	require.NoError(t, err)
+	settleAccounts := []solana.PublicKey{pool.PoolSigner}
+	for _, account := range fixture.Extras[onreExtrasBuffer:] {
+		settleAccounts = append(settleAccounts, account.PublicKey)
+	}
+	bufferMints := make(map[solana.PublicKey]uint64, len(accrual))
+	for i, amount := range accrual {
+		if amount > 0 {
+			bufferMints[bufferTokenAccounts[i]] = amount
+		}
+	}
+	tokenAccounts := []solana.PublicKey{pool.Mint, fixture.UserTokenAccount, fixture.MintMultisig, pool.PoolSigner}
+	if side.tokenOpcode == token.Instruction_Burn {
+		tokenAccounts = []solana.PublicKey{pool.PoolTokenAccount, pool.Mint, pool.PoolSigner}
+	}
+	return onreBridgeCPIs{
+		tokenProgram: pool.Program, mint: pool.Mint, mintMultisig: fixture.MintMultisig, mintAuthority: fixture.MintAuthority,
+		settleData: settleData, settleAccounts: settleAccounts, bufferMints: bufferMints,
+		tokenOpcode: side.tokenOpcode, tokenAccounts: tokenAccounts,
+	}
+}
+
+func (e onreBridgeCPIs) assert(t *testing.T, cpis []onreCPI) {
+	t.Helper()
+	settled, bridged := false, false
+	for _, cpi := range cpis {
+		switch {
+		case cpi.isSettlement():
+			require.False(t, settled, "expected exactly one OnRe settlement CPI")
+			require.Equal(t, e.settleData, cpi.data)
+			require.Equal(t, e.settleAccounts, cpi.accounts)
+			settled = true
+		case cpi.isBufferMint(e.tokenProgram):
+			require.True(t, settled && !bridged, "BUFFER accrual must run inside bridge settlement")
+			e.assertBufferMint(t, cpi)
+		case cpi.isBridgeSupplyChange(e.tokenProgram, e.tokenOpcode):
+			require.True(t, settled, "bridge supply change ran before OnRe settlement")
+			require.False(t, bridged, "expected exactly one bridge supply change")
+			require.Equal(t, uint64(onreBridgeAmount), cpi.splAmount())
+			require.Equal(t, e.tokenAccounts, cpi.accounts)
+			bridged = true
+		}
+	}
+	require.True(t, bridged, "expected the pool's SPL bridge mint or burn CPI")
+	require.Empty(t, e.bufferMints, "expected every nonzero BUFFER mint through the multisig")
+}
+
+// assertBufferMint takes the mint off the expected list, so a repeated mint fails.
+func (e onreBridgeCPIs) assertBufferMint(t *testing.T, cpi onreCPI) {
+	t.Helper()
+	require.Len(t, cpi.accounts, 4)
+	destination := cpi.accounts[1]
+	require.Equal(t, []solana.PublicKey{e.mint, destination, e.mintMultisig, e.mintAuthority}, cpi.accounts)
+	amount, expected := e.bufferMints[destination]
+	require.True(t, expected, "unexpected BUFFER mint to %s", destination)
+	require.Equal(t, amount, cpi.splAmount())
+	require.EqualValues(t, onreMintDecimals, cpi.data[splDecimalOffset])
+	delete(e.bufferMints, destination)
+}
+
+// assertOnreAccounting returns the accrual minted to the reserve, management fee and
+// performance fee vaults.
 func assertOnreAccounting(t *testing.T, fixture *onreFixture, before, after onreSnapshot, slot uint64, bridgeDelta int64) [3]uint64 {
 	t.Helper()
 	require.Greater(t, after.LastAccrualTimestamp, before.LastAccrualTimestamp)
@@ -442,7 +610,7 @@ func assertOnreAccounting(t *testing.T, fixture *onreFixture, before, after onre
 		// The synthetic fixture uses a flat Pricer, 100% gross APR and zero fees.
 		elapsed := uint64(after.LastAccrualTimestamp - before.LastAccrualTimestamp)
 		require.Greater(t, after.BufferBalances[0], before.BufferBalances[0])
-		require.Equal(t, before.Supply*elapsed/31_536_000, accrual[0])
+		require.Equal(t, before.Supply*elapsed/onreSecondsPerYear, accrual[0])
 		require.Equal(t, onreExcludedFunds, after.ExcludedSupply)
 	}
 	if fixture.expectFeeAccrual {
@@ -455,13 +623,15 @@ func assertOnreAccounting(t *testing.T, fixture *onreFixture, before, after onre
 	require.Equal(t, after.ExcludedTokenAccountBalance, after.ExcludedSupply)
 	require.GreaterOrEqual(t, after.Supply, after.ExcludedSupply)
 	require.Equal(t, after.Supply-after.ExcludedSupply, stats.CirculatingSupply)
-	require.Equal(t, onreMulDiv(stats.CirculatingSupply, stats.NAV, 1_000_000_000), stats.TVL)
+	require.Equal(t, onreMulDiv(stats.CirculatingSupply, stats.NAV, onrePriceScale), stats.TVL)
 	require.Equal(t, after.LastAccrualTimestamp, stats.LastUpdatedAt)
 	require.Equal(t, slot, stats.LastUpdatedSlot)
 	require.Equal(t, stats, after.LegacyMarketStats)
 	return accrual
 }
 
+// expectedOnreAccrual recomputes onreapp's BUFFER accrual from before to now, with the
+// Pricer's NAV and APY at that time. The accrual has the same order as BufferBalances.
 func expectedOnreAccrual(t *testing.T, before onreSnapshot, now int64) ([3]uint64, uint64, uint64) {
 	t.Helper()
 	require.GreaterOrEqual(t, now, before.LastAccrualTimestamp)
@@ -475,30 +645,28 @@ func expectedOnreAccrual(t *testing.T, before onreSnapshot, now int64) ([3]uint6
 	require.NotZero(t, active.StartTime, "active canonical Pricer vector")
 	require.GreaterOrEqual(t, timestamp, active.BaseTime)
 	require.NotZero(t, active.PriceFixDuration)
-	const secondsPerDay = 86_400
-	const secondsPerYear = 365 * secondsPerDay
-	const aprScale = 1_000_000
-	dailyFactor := 1 + float64(active.APR)/(365*aprScale)
+	dailyFactor := 1 + float64(active.APR)/(onreDaysPerYear*onreAPRScale)
 	stepEnd := ((timestamp-active.BaseTime)/active.PriceFixDuration + 1) * active.PriceFixDuration
-	dayNAV := math.Round(float64(active.BasePrice) * math.Pow(dailyFactor, float64(stepEnd/secondsPerDay)))
-	partialNAV := math.Round((math.Round(dayNAV*dailyFactor) - dayNAV) * float64(stepEnd%secondsPerDay) / secondsPerDay)
+	dayNAV := math.Round(float64(active.BasePrice) * math.Pow(dailyFactor, float64(stepEnd/onreSecondsPerDay)))
+	partialNAV := math.Round((math.Round(dayNAV*dailyFactor) - dayNAV) * float64(stepEnd%onreSecondsPerDay) / onreSecondsPerDay)
 	nav := uint64(dayNAV + partialNAV)
-	apy := uint64(math.Round((math.Pow(dailyFactor, 365) - 1) * aprScale))
+	apy := uint64(math.Round((math.Pow(dailyFactor, onreDaysPerYear) - 1) * onreAPRScale))
 
 	var gross, management, performance uint64
 	elapsed := uint64(now - before.LastAccrualTimestamp)
 	if before.GrossAPR > active.APR {
 		delta := before.GrossAPR - active.APR
 		// Accrue against the previous BUFFER baseline, discounted by target NAV growth.
-		gross = onreMulDiv(before.PreviousSupply, delta*elapsed, secondsPerYear*aprScale+active.APR*elapsed)
-		management = onreMulDiv(gross, min(uint64(before.ManagementFeeBPS)*100, delta), delta)
+		gross = onreMulDiv(before.PreviousSupply, delta*elapsed, onreSecondsPerYear*onreAPRScale+active.APR*elapsed)
+		management = onreMulDiv(gross, min(uint64(before.ManagementFeeBPS)*onreAPRPerBasisPoint, delta), delta)
 		if !before.HighWatermarkEnabled || (before.HighWatermark != 0 && nav >= before.HighWatermark) {
-			performance = onreMulDiv(gross-management, uint64(before.PerformanceFeeBPS), 10_000)
+			performance = onreMulDiv(gross-management, uint64(before.PerformanceFeeBPS), onreBasisPoints)
 		}
 	}
 	return [3]uint64{gross - management - performance, management, performance}, nav, apy
 }
 
+// onreMulDiv computes x*y/denominator with onreapp's 128-bit intermediate product.
 func onreMulDiv(x, y, denominator uint64) uint64 {
 	product := new(big.Int).Mul(new(big.Int).SetUint64(x), new(big.Int).SetUint64(y))
 	return product.Quo(product, new(big.Int).SetUint64(denominator)).Uint64()

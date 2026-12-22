@@ -11,18 +11,22 @@ import (
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/tokens"
 )
 
+// CCIP chain selectors of the public testnet lane that the Base fork uses. The Solana side of
+// this test keeps upstream's local fixture selectors.
 const (
-	onreBaseSepoliaSelector  uint64 = 10344971235874465080
-	onreSolanaDevnetSelector uint64 = 16423721717087811551
+	onreBaseSepoliaSelector  uint64 = 10_344_971_235_874_465_080
+	onreSolanaDevnetSelector uint64 = 16_423_721_717_087_811_551
 )
 
+// baseTransfer is what one direction of the bridge hands to the other. Addresses keep the
+// width their source chain emits.
 type baseTransfer struct {
 	Token, Pool, Sender, Receiver, DestToken, ExtraData, MessageID, OnRamp []byte
 	Amount, SourceSelector, DestSelector, Sequence                         uint64
 }
 
 func TestOnReRoundTrip(t *testing.T) {
-	rpcURL := localAnvil(t)
+	rpcURL := localBaseAnvil(t)
 	env, fixture, pool := newOnreBridge(t, 0)
 	ctx := env.Ctx()
 	user := testutils.User.PublicKey()
