@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"maps"
@@ -22,12 +23,8 @@ import (
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/tests/testutils"
 )
 
-const (
-	maxAccountsPerRequest  = 100 // Limit of the getMultipleAccounts RPC method.
-	forkProgramDataVariant = 3   // UpgradeableLoaderState::ProgramData
-)
-
-var forkOnreUpgradeAuthority = solana.MustPublicKeyFromBase58("FvmhydbpHGQzMUp51GmhB1fwsrkyfmnRsTg7oPwDe25f")
+// Limit of the getMultipleAccounts RPC method.
+const maxAccountsPerRequest = 100
 
 // Rent-exempt accounts carry the maximum rent epoch.
 var forkRentEpoch = new(big.Int).SetUint64(math.MaxUint64)
@@ -83,26 +80,36 @@ func decodeForkRecord(t *testing.T, data []byte, record any) []byte {
 	return data[size:]
 }
 
-// prepareMainnetFork makes the next local validator start from the mainnet snapshot, with the
-// Squads program and a copy of the production multisig that test keys control.
-func prepareMainnetFork(t *testing.T) {
+func forkFixtures(t *testing.T) string {
 	t.Helper()
 	fixtures := os.Getenv("CCIP_SOLANA_FIXTURES_DIR")
-	require.NotEmpty(t, fixtures, "run ccip/integration/run.sh with --mainnet")
+	require.NotEmpty(t, fixtures, "run ccip/integration/run.sh")
+	return fixtures
+}
+
+// prepareMainnetFork makes the next local validator start from the mainnet snapshot, with the
+// onreapp and Squads programs deployed there and copies of the two production multisigs that
+// test keys control.
+func prepareMainnetFork(t *testing.T) {
+	t.Helper()
+	fixtures := forkFixtures(t)
 	snapshot := readForkSnapshot(t, filepath.Join(fixtures, "mainnet", "snapshot.bin"))
 	t.Logf("Solana account snapshot: slot %d, Unix timestamp %d, %d accounts", snapshot.slot, snapshot.timestamp, len(snapshot.accounts))
 	snapshot.assertState(t)
 	snapshot.assertMint(t)
 
 	squads := filepath.Join(fixtures, "squads")
-	snapshot.addSquadsMultisig(t, filepath.Join(squads, "multisig.bin"))
+	for _, squad := range forkSquads {
+		snapshot.addMultisig(t, squad, filepath.Join(squads, squad.fixture))
+	}
 	flags := append([]string{
 		"--warp-slot", strconv.FormatUint(snapshot.slot, 10),
-		"--bpf-program", forkSquadsProgram.String(), filepath.Join(squads, "squads_v4.so"),
+		"--bpf-program", squadsProgram.String(), filepath.Join(squads, "squads_v4.so"),
+		"--deactivate-feature", loaderExtendCheckedFeature,
 	}, snapshot.accountFlags(t)...)
 	testutils.SetNativeValidatorGenesis(t, testutils.NativeValidatorGenesis{
 		Flags:              flags,
-		UpgradeAuthorities: map[string]solana.PublicKey{"onreapp": forkOnreUpgradeAuthority},
+		UpgradeAuthorities: map[string]solana.PublicKey{"onreapp": forkUpgradeSquad.vault},
 		Check: func(client *rpc.Client) {
 			checkForkGenesis(t, client, snapshot)
 		},
@@ -120,14 +127,14 @@ func (s forkSnapshot) assertState(t *testing.T) {
 	require.Equal(t, anchorDiscriminator("account:State"), data[:anchorDiscriminatorBytes])
 	var state forkOnreState
 	require.NoError(t, bin.NewBorshDecoder(data[anchorDiscriminatorBytes:]).Decode(&state))
-	require.Equal(t, forkBoss(), state.Boss, "production boss")
-	require.Equal(t, forkOnycMint, state.Mint, "production ONyc mint")
+	require.Equal(t, forkBossSquad.vault, state.Boss, "production boss")
+	require.Equal(t, onycMint, state.Mint, "production ONyc mint")
 }
 
 func (s forkSnapshot) assertMint(t *testing.T) {
 	t.Helper()
-	require.Contains(t, s.accounts, forkOnycMint, "ONyc mint is missing from the snapshot")
-	account := s.accounts[forkOnycMint]
+	require.Contains(t, s.accounts, onycMint, "ONyc mint is missing from the snapshot")
+	account := s.accounts[onycMint]
 	require.Equal(t, solana.TokenProgramID, account.Owner, "ONyc uses legacy SPL Token")
 	var mint token.Mint
 	require.NoError(t, bin.NewBinDecoder(account.Data.GetBinary()).Decode(&mint))
@@ -137,15 +144,15 @@ func (s forkSnapshot) assertMint(t *testing.T) {
 	require.Equal(t, onrePDA(t, onreSeedMintAuthority), *mint.MintAuthority, "ONyc mint authority before handoff")
 }
 
-func (s forkSnapshot) addSquadsMultisig(t *testing.T, path string) {
+func (s forkSnapshot) addMultisig(t *testing.T, squad forkSquad, path string) {
 	t.Helper()
 	multisig, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NotContains(t, s.accounts, forkSquadsMultisig, "Squads multisig is loaded from its own fixture")
-	s.accounts[forkSquadsMultisig] = rpc.Account{
-		Owner:     forkSquadsProgram,
+	require.NotContains(t, s.accounts, squad.multisig, "Squads multisig is loaded from its own fixture")
+	s.accounts[squad.multisig] = rpc.Account{
+		Owner:     squadsProgram,
 		Lamports:  solana.LAMPORTS_PER_SOL,
-		Data:      rpc.DataBytesOrJSONFromBytes(forkSquadsAccount(t, multisig)),
+		Data:      rpc.DataBytesOrJSONFromBytes(squad.forkAccount(t, multisig)),
 		RentEpoch: forkRentEpoch,
 	}
 }
@@ -173,10 +180,12 @@ func checkForkGenesis(t *testing.T, client *rpc.Client, snapshot forkSnapshot) {
 	t.Helper()
 	checkForkAccounts(t, client, snapshot.accounts)
 	clock := checkForkClock(t, client, snapshot)
-	checkForkUpgradeAuthority(t, client)
-	captured := len(snapshot.accounts) - 1 // Without the Squads multisig, which has its own fixture.
+	program, bytecode := readForkProgramData(t, client, rpc.CommitmentFinalized)
+	require.Equal(t, forkUpgradeSquad.vault, program.Authority, "onreapp upgrade authority")
+	require.True(t, bytes.Equal(readForkMainnetProgram(t), bytecode), "genesis program is not the mainnet one")
+	captured := len(snapshot.accounts) - len(forkSquads) // The multisigs have their own fixtures.
 	t.Logf("Solana fork startup: %d captured accounts verified, boss %s, slot %d, Unix timestamp %d",
-		captured, forkBoss(), clock.Slot, clock.UnixTimestamp)
+		captured, forkBossSquad.vault, clock.Slot, clock.UnixTimestamp)
 }
 
 func checkForkAccounts(t *testing.T, client *rpc.Client, accounts map[solana.PublicKey]rpc.Account) {
@@ -211,22 +220,4 @@ func checkForkClock(t *testing.T, client *rpc.Client, snapshot forkSnapshot) *sy
 	require.GreaterOrEqual(t, clock.Slot, snapshot.slot, "validator did not warp to the snapshot slot")
 	require.GreaterOrEqual(t, clock.UnixTimestamp, snapshot.timestamp, "validator clock predates the snapshot")
 	return clock
-}
-
-func checkForkUpgradeAuthority(t *testing.T, client *rpc.Client) {
-	t.Helper()
-	var programData forkProgramData
-	size := binary.Size(programData)
-	account, err := client.GetAccountInfoWithOpts(t.Context(), onreProgramData(t), &rpc.GetAccountInfoOpts{
-		Encoding: solana.EncodingBase64, Commitment: rpc.CommitmentFinalized,
-		DataSlice: &rpc.DataSlice{Length: new(uint64(size)), Offset: new(uint64(0))},
-	})
-	require.NoError(t, err)
-	require.Equal(t, solana.BPFLoaderUpgradeableProgramID, account.Value.Owner)
-	metadata := account.Value.Data.GetBinary()
-	require.Len(t, metadata, size, "onreapp ProgramData metadata")
-	decodeForkRecord(t, metadata, &programData)
-	require.Equal(t, uint32(forkProgramDataVariant), programData.Variant, "onreapp loader account type")
-	require.Equal(t, byte(1), programData.HasAuthority, "onreapp upgrade authority option")
-	require.Equal(t, forkOnreUpgradeAuthority, programData.Authority, "onreapp upgrade authority")
 }

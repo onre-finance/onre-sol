@@ -21,10 +21,33 @@ import (
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/common"
 )
 
+// Squads v4, the multisig program of the production authorities.
+var squadsProgram = solana.MustPublicKeyFromBase58("SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf")
+
+// forkSquad is a production multisig. The fork loads a copy of its account that keeps the
+// address, vault, threshold and member permissions, with test keys as members and without the
+// time lock, which the local clock cannot skip.
+type forkSquad struct {
+	multisig, vault solana.PublicKey
+	fixture         string // File name of the captured account.
+	threshold       int    // Approvals that production requires.
+	timeLock        uint32 // Seconds that production waits between approval and execution.
+}
+
 var (
-	forkSquadsProgram   = solana.MustPublicKeyFromBase58("SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf")
-	forkSquadsMultisig  = solana.MustPublicKeyFromBase58("922xY8imV8NC1FXbaR9VFtNZV7RxQiq19gC42fQG5AfR")
-	forkSquadsBossVault = solana.MustPublicKeyFromBase58("45YnzauhsBM8CpUz96Djf8UG5vqq2Dua62wuW9H3jaJ5")
+	// forkBossSquad's vault is State::boss.
+	forkBossSquad = forkSquad{
+		multisig: solana.MustPublicKeyFromBase58("922xY8imV8NC1FXbaR9VFtNZV7RxQiq19gC42fQG5AfR"),
+		vault:    solana.MustPublicKeyFromBase58("45YnzauhsBM8CpUz96Djf8UG5vqq2Dua62wuW9H3jaJ5"),
+		fixture:  "multisig.bin", threshold: 3, timeLock: 0,
+	}
+	// forkUpgradeSquad's vault is the upgrade authority of onreapp.
+	forkUpgradeSquad = forkSquad{
+		multisig: solana.MustPublicKeyFromBase58("2AD4x72wXvjZVxSQPCt77NYZGXNdMbFvtD5F3mcUAtcN"),
+		vault:    solana.MustPublicKeyFromBase58("FvmhydbpHGQzMUp51GmhB1fwsrkyfmnRsTg7oPwDe25f"),
+		fixture:  "upgrade_multisig.bin", threshold: 4, timeLock: 6 * 60 * 60,
+	}
+	forkSquads = []forkSquad{forkBossSquad, forkUpgradeSquad}
 )
 
 // Byte offsets into the Squads v4 Multisig account. They match the Borsh layout in
@@ -42,7 +65,6 @@ const (
 )
 
 const (
-	squadsThreshold      = 3 // Approvals the production multisig requires.
 	squadsAllPermissions = 7 // Initiate, vote and execute.
 
 	// Offset of the status variant in a Proposal account, after the discriminator, the
@@ -52,7 +74,7 @@ const (
 	squadsProposalApproved     = 3
 	squadsProposalExecuted     = 5
 
-	squadsDefaultVault = byte(0) // Index of the vault that is onreapp's boss.
+	squadsDefaultVault = byte(0) // Index of the vault that holds the authority in both multisigs.
 
 	// Solana's maximum per transaction. The migration's inner instructions need far more than
 	// the default of one instruction.
@@ -67,14 +89,14 @@ var (
 	squadsNoMemo   = []byte{borshNone}
 )
 
-func forkBoss() solana.PublicKey { return forkSquadsBossVault }
-
-func forkSquadsMemberCount(t *testing.T, data []byte) int {
+// memberCount checks a Multisig account against the production configuration, with the time
+// lock that the caller expects.
+func (s forkSquad) memberCount(t *testing.T, data []byte, timeLock uint32) int {
 	t.Helper()
 	require.GreaterOrEqual(t, len(data), squadsFirstMemberOffset)
 	require.Equal(t, anchorDiscriminator("account:Multisig"), data[:anchorDiscriminatorBytes])
-	require.Equal(t, uint16(squadsThreshold), binary.LittleEndian.Uint16(data[squadsThresholdOffset:]))
-	require.Zero(t, binary.LittleEndian.Uint32(data[squadsTimeLockOffset:]))
+	require.Equal(t, uint16(s.threshold), binary.LittleEndian.Uint16(data[squadsThresholdOffset:]))
+	require.Equal(t, timeLock, binary.LittleEndian.Uint32(data[squadsTimeLockOffset:]))
 	require.Zero(t, data[squadsRentCollectorOffset], "expected a multisig with no rent collector")
 	count := int(binary.LittleEndian.Uint32(data[squadsMemberCountOffset:]))
 	require.LessOrEqual(t, count, (len(data)-squadsFirstMemberOffset)/squadsMemberSize)
@@ -93,10 +115,13 @@ func forkSquadsMemberKey(index int) solana.PrivateKey {
 	return solana.PrivateKey(ed25519.NewKeyFromSeed(seed[:]))
 }
 
-// forkSquadsAccount replaces the production members with test keys.
-func forkSquadsAccount(t *testing.T, data []byte) []byte {
+// forkAccount replaces the production members with test keys and removes the time lock.
+func (s forkSquad) forkAccount(t *testing.T, data []byte) []byte {
 	t.Helper()
-	count := forkSquadsMemberCount(t, data)
+	vault, _, err := solana.FindProgramAddress([][]byte{[]byte("multisig"), s.multisig[:], []byte("vault"), {squadsDefaultVault}}, squadsProgram)
+	require.NoError(t, err)
+	require.Equal(t, s.vault, vault)
+	count := s.memberCount(t, data, s.timeLock)
 	// Preserve each member's permissions and sort by public key for Squads' binary search.
 	members := make([][squadsMemberSize]byte, count)
 	for i := range members {
@@ -108,6 +133,7 @@ func forkSquadsAccount(t *testing.T, data []byte) []byte {
 		return bytes.Compare(a[:solana.PublicKeyLength], b[:solana.PublicKeyLength])
 	})
 	fork := bytes.Clone(data)
+	binary.LittleEndian.PutUint32(fork[squadsTimeLockOffset:], 0)
 	for i, member := range members {
 		copy(forkSquadsMember(fork, i), member[:])
 	}
@@ -115,14 +141,14 @@ func forkSquadsAccount(t *testing.T, data []byte) []byte {
 }
 
 func forkSquadsInstruction(name string, args []byte, metas ...*solana.AccountMeta) solana.Instruction {
-	return solana.NewInstruction(forkSquadsProgram, metas, append(anchorDiscriminator("global:"+name), args...))
+	return solana.NewInstruction(squadsProgram, metas, append(anchorDiscriminator("global:"+name), args...))
 }
 
 // forkVaultMessage compiles instructions into the message that Squads stores and later
 // executes as the vault, and the accounts its execution needs.
-func forkVaultMessage(t *testing.T, ixs []solana.Instruction, tables forkLookupTables) ([]byte, solana.AccountMetaSlice) {
+func forkVaultMessage(t *testing.T, vault solana.PublicKey, ixs []solana.Instruction, tables forkLookupTables) ([]byte, solana.AccountMetaSlice) {
 	t.Helper()
-	tx, err := solana.NewTransaction(cloneInstructions(t, ixs), solana.Hash{}, solana.TransactionPayer(forkBoss()), solana.TransactionAddressTables(tables))
+	tx, err := solana.NewTransaction(cloneInstructions(t, ixs), solana.Hash{}, solana.TransactionPayer(vault), solana.TransactionAddressTables(tables))
 	require.NoError(t, err)
 	data := encodeForkVaultMessage(t, tx.Message)
 
@@ -205,24 +231,27 @@ type forkLookupTables = map[solana.PublicKey]solana.PublicKeySlice
 // creates and executes it.
 type forkVaultProposal struct {
 	onreReader
+	squad                 forkSquad
 	label                 string // Names the proposal in logs and failures.
 	voters                []solana.PrivateKey
 	index                 uint64
 	transaction, proposal solana.PublicKey
 }
 
-// forkProposal has the boss vault execute ixs in one transaction, through the same create,
+// forkProposal has the squad's vault execute ixs in one transaction, through the same create,
 // approve and execute steps as in production.
-func forkProposal(t *testing.T, env *testutils.TestEnv, label string, ixs []solana.Instruction) {
+func forkProposal(t *testing.T, env *testutils.TestEnv, squad forkSquad, label string, ixs []solana.Instruction) {
 	t.Helper()
-	p := newForkVaultProposal(t, env, label)
+	p := newForkVaultProposal(t, env, squad, label)
 	create, execute, tables := p.build(ixs)
 
 	p.fundVault()
 	p.send("create vault transaction", []solana.Instruction{create}, nil, p.voters[0])
 	p.send("propose and approve twice", []solana.Instruction{p.propose(), p.approve(p.voters[0]), p.approve(p.voters[1])}, nil, p.voters[:2]...)
-	p.assertStatus(squadsProposalActive)
-	p.send("approve third vote", []solana.Instruction{p.approve(p.voters[2])}, nil, p.voters[2])
+	for i, voter := range p.voters[2:] {
+		p.assertStatus(squadsProposalActive)
+		p.send(fmt.Sprintf("approve vote %d", i+3), []solana.Instruction{p.approve(voter)}, nil, voter)
+	}
 	p.assertStatus(squadsProposalApproved)
 	p.send("execute", execute, tables, p.voters[0])
 	p.assertStatus(squadsProposalExecuted)
@@ -230,25 +259,26 @@ func forkProposal(t *testing.T, env *testutils.TestEnv, label string, ixs []sola
 
 // newForkVaultProposal takes the multisig's next transaction index and enough voters to
 // reach the threshold.
-func newForkVaultProposal(t *testing.T, env *testutils.TestEnv, label string) *forkVaultProposal {
+func newForkVaultProposal(t *testing.T, env *testutils.TestEnv, squad forkSquad, label string) *forkVaultProposal {
 	t.Helper()
-	p := &forkVaultProposal{onreReader: onreReader{t: t, ctx: env.Ctx(), client: env.Client}, label: label}
-	multisig := p.readSquadsAccount(forkSquadsMultisig)
-	p.voters = forkSquadsVoters(t, multisig)
+	p := &forkVaultProposal{onreReader: onreReader{t: t, ctx: env.Ctx(), client: env.Client}, squad: squad, label: label}
+	multisig := p.readSquadsAccount(squad.multisig)
+	p.voters = squad.forkVoters(t, multisig)
 	p.index = binary.LittleEndian.Uint64(multisig[squadsTransactionIndexOffset:]) + 1
 
-	seeds := [][]byte{[]byte("multisig"), forkSquadsMultisig[:], []byte("transaction"), p.indexBytes()}
+	seeds := [][]byte{[]byte("multisig"), squad.multisig[:], []byte("transaction"), p.indexBytes()}
 	var err error
-	p.transaction, _, err = solana.FindProgramAddress(seeds, forkSquadsProgram)
+	p.transaction, _, err = solana.FindProgramAddress(seeds, squadsProgram)
 	require.NoError(t, err)
-	p.proposal, _, err = solana.FindProgramAddress(append(seeds, []byte("proposal")), forkSquadsProgram)
+	p.proposal, _, err = solana.FindProgramAddress(append(seeds, []byte("proposal")), squadsProgram)
 	require.NoError(t, err)
 	return p
 }
 
-func forkSquadsVoters(t *testing.T, multisig []byte) []solana.PrivateKey {
+// forkVoters returns the test keys of the first members that may initiate, vote and execute.
+func (s forkSquad) forkVoters(t *testing.T, multisig []byte) []solana.PrivateKey {
 	t.Helper()
-	count := forkSquadsMemberCount(t, multisig)
+	count := s.memberCount(t, multisig, 0)
 	keys := make(map[solana.PublicKey]solana.PrivateKey, count)
 	for i := range count {
 		key := forkSquadsMemberKey(i)
@@ -259,11 +289,11 @@ func forkSquadsVoters(t *testing.T, multisig []byte) []solana.PrivateKey {
 		member := forkSquadsMember(multisig, i)
 		key := keys[solana.PublicKey(member[:solana.PublicKeyLength])]
 		require.NotNil(t, key, "expected the fork's test-only Squads keys")
-		if member[squadsMemberPermissionByte] == squadsAllPermissions && len(voters) < squadsThreshold {
+		if member[squadsMemberPermissionByte] == squadsAllPermissions && len(voters) < s.threshold {
 			voters = append(voters, key)
 		}
 	}
-	require.Len(t, voters, squadsThreshold)
+	require.Len(t, voters, s.threshold)
 	return voters
 }
 
@@ -271,7 +301,7 @@ func (p *forkVaultProposal) readSquadsAccount(address solana.PublicKey) []byte {
 	p.t.Helper()
 	account, err := p.client.GetAccountInfoWithOpts(p.ctx, address, &rpc.GetAccountInfoOpts{Commitment: config.DefaultCommitment})
 	require.NoError(p.t, err, "%s: reading Squads account %s", p.label, address)
-	require.Equal(p.t, forkSquadsProgram, account.Value.Owner)
+	require.Equal(p.t, squadsProgram, account.Value.Owner)
 	return account.Value.Data.GetBinary()
 }
 
@@ -297,18 +327,18 @@ func (p *forkVaultProposal) build(ixs []solana.Instruction) (create solana.Instr
 
 func (p *forkVaultProposal) compile(ixs []solana.Instruction, tables forkLookupTables) (create solana.Instruction, execute []solana.Instruction) {
 	p.t.Helper()
-	message, remaining := forkVaultMessage(p.t, ixs, tables)
+	message, remaining := forkVaultMessage(p.t, p.squad.vault, ixs, tables)
 	noEphemeralSigners := byte(0)
 	args := binary.LittleEndian.AppendUint32([]byte{squadsDefaultVault, noEphemeralSigners}, uint32(len(message)))
 	args = append(append(args, message...), squadsNoMemo...)
 	create = forkSquadsInstruction("vault_transaction_create", args,
-		solana.Meta(forkSquadsMultisig).WRITE(), solana.Meta(p.transaction).WRITE(),
+		solana.Meta(p.squad.multisig).WRITE(), solana.Meta(p.transaction).WRITE(),
 		solana.Meta(p.creator()).SIGNER(), solana.Meta(testutils.Admin.PublicKey()).SIGNER().WRITE(), solana.Meta(solana.SystemProgramID))
 
 	compute, err := computebudget.NewSetComputeUnitLimitInstruction(squadsExecuteComputeUnits).ValidateAndBuild()
 	require.NoError(p.t, err)
 	accounts := solana.AccountMetaSlice{
-		solana.Meta(forkSquadsMultisig), solana.Meta(p.proposal).WRITE(), solana.Meta(p.transaction), solana.Meta(p.creator()).SIGNER(),
+		solana.Meta(p.squad.multisig), solana.Meta(p.proposal).WRITE(), solana.Meta(p.transaction), solana.Meta(p.creator()).SIGNER(),
 	}
 	return create, []solana.Instruction{compute, forkSquadsInstruction("vault_transaction_execute", nil, append(accounts, remaining...)...)}
 }
@@ -327,7 +357,7 @@ func (p *forkVaultProposal) createLookupTable(ixs []solana.Instruction) forkLook
 	var entries solana.PublicKeySlice
 	for _, ix := range ixs {
 		for _, meta := range ix.Accounts() {
-			if meta.PublicKey != forkBoss() && !meta.IsSigner {
+			if meta.PublicKey != p.squad.vault && !meta.IsSigner {
 				entries.UniqueAppend(meta.PublicKey)
 			}
 		}
@@ -339,21 +369,21 @@ func (p *forkVaultProposal) createLookupTable(ixs []solana.Instruction) forkLook
 
 func (p *forkVaultProposal) fundVault() {
 	p.t.Helper()
-	balance, err := p.client.GetBalance(p.ctx, forkBoss(), config.DefaultCommitment)
+	balance, err := p.client.GetBalance(p.ctx, p.squad.vault, config.DefaultCommitment)
 	require.NoError(p.t, err)
 	if balance.Value < squadsVaultFunding {
-		transfer := system.NewTransferInstruction(squadsVaultFunding-balance.Value, testutils.Admin.PublicKey(), forkBoss()).Build()
+		transfer := system.NewTransferInstruction(squadsVaultFunding-balance.Value, testutils.Admin.PublicKey(), p.squad.vault).Build()
 		p.send("fund vault", []solana.Instruction{transfer}, nil)
 	}
 }
 
 func (p *forkVaultProposal) propose() solana.Instruction {
-	return forkSquadsInstruction("proposal_create", append(p.indexBytes(), squadsNotDraft), solana.Meta(forkSquadsMultisig),
+	return forkSquadsInstruction("proposal_create", append(p.indexBytes(), squadsNotDraft), solana.Meta(p.squad.multisig),
 		solana.Meta(p.proposal).WRITE(), solana.Meta(p.creator()).SIGNER(), solana.Meta(testutils.Admin.PublicKey()).SIGNER().WRITE(), solana.Meta(solana.SystemProgramID))
 }
 
 func (p *forkVaultProposal) approve(voter solana.PrivateKey) solana.Instruction {
-	return forkSquadsInstruction("proposal_approve", squadsNoMemo, solana.Meta(forkSquadsMultisig),
+	return forkSquadsInstruction("proposal_approve", squadsNoMemo, solana.Meta(p.squad.multisig),
 		solana.Meta(voter.PublicKey()).SIGNER().WRITE(), solana.Meta(p.proposal).WRITE())
 }
 

@@ -1,8 +1,8 @@
-// Run in the pinned Chainlink CCIP contracts/tests/ccip package.
 package contracts
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"io"
@@ -29,12 +29,42 @@ import (
 )
 
 const (
+	ethereumChainID = 1
+
+	// CCIP_ETHEREUM_RPC_URL and CCIP_ETHEREUM_FORK_BLOCK override these.
+	ethereumDefaultRPC   = "https://ethereum-rpc.publicnode.com"
+	ethereumDefaultBlock = "26679399"
+
+	// CCIP chain selectors of the Ethereum to Solana mainnet lane. ethereum.patch gives the
+	// local Solana programs the same selectors.
+	ethereumSelector uint64 = 5_009_297_550_715_157_269
+	solanaSelector   uint64 = 124_615_329_519_749_607
+)
+
+// Contracts and accounts on Ethereum mainnet.
+var (
+	ethONyc           = common.HexToAddress("0xaD6cbfC79DA040713BFFB939f16927c15BAdc837")
+	ethController     = common.HexToAddress("0xf199FC4f70a020745c41aa452A0dc43DB9a2ca2D") // OnRe Diamond, which keeps ONyc's BUFFER.
+	ethAdmin          = common.HexToAddress("0xbD590530dC8AD7427a526Bd071e4f3B6047B605E") // Default admin and CCIP admin of ONyc.
+	ethRouter         = common.HexToAddress("0x80226fc0Ee2b096224EeAc085Bb9a8cba1146f7D")
+	ethOnRamp         = common.HexToAddress("0xc3423F3FB30857D9C14717b119884b1B63d250b7") // The Router's CCIP 2.0 ramps for Solana. ethereum.patch
+	ethOffRamp        = common.HexToAddress("0x408428bca0e24A25ac8baAc1b70f64AF257717c3") // configures the local Solana lane with both.
+	ethRegistryModule = common.HexToAddress("0x4855174E9479E211337832E109E7721d43A4CA64") // RegistryModuleOwnerCustom
+	ethWrappedNative  = common.HexToAddress("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2")
+)
+
+const (
 	anvilHost         = "127.0.0.1"
 	anvilStartTimeout = 45 * time.Second
-	evmForkTimeout    = 5 * time.Minute // One leg of the bridge, including fork reads from the upstream RPC.
+	// Covers one connection to the fork, including its reads from the upstream RPC. The first
+	// one stays open while Solana connects its pool.
+	ethereumForkTimeout = 5 * time.Minute
 
 	// Leads 4-byte function selectors and CCIP extra-args tags.
 	evmSelectorBytes = 4
+	// The ABI pads a 20-byte address with zeros on the left to a 32-byte word.
+	evmWordBytes      = 32
+	evmAddressPadding = evmWordBytes - common.AddressLength
 	// bool true as an ABI word.
 	evmTrue = int64(1)
 	// 100 ETH in wei, enough for every impersonated or generated account.
@@ -44,48 +74,10 @@ const (
 	evmAccrualSeconds = 60
 )
 
-// evmNetwork describes a network to fork and the contracts already deployed on it.
-type evmNetwork struct {
-	name    string
-	chainID uint64
-	// The prefix's _RPC_URL and _FORK_BLOCK variables override the defaults.
-	envPrefix, defaultRPC, defaultBlock string
-
-	selector, solanaSelector uint64 // CCIP chain selectors of the lane.
-
-	token          common.Address // OnRe ManagedToken: ONyc, or mONyc on testnet.
-	controller     common.Address // OnRe Diamond, which keeps the token's BUFFER.
-	admin          common.Address // Default admin and CCIP admin of the token.
-	router         common.Address
-	onRamp         common.Address // The Router's OnRamp for solanaSelector.
-	registryModule common.Address // RegistryModuleOwnerCustom
-	wrappedNative  common.Address
-}
-
-var baseSepolia = evmNetwork{
-	name: "Base Sepolia", chainID: 84532,
-	envPrefix: "CCIP_BASE_SEPOLIA", defaultRPC: "https://base-sepolia-rpc.publicnode.com", defaultBlock: "74698000",
-	selector: onreBaseSepoliaSelector, solanaSelector: onreSolanaDevnetSelector,
-	token:          common.HexToAddress("0x3D6b4235A796563781ADf6505882e5d45867FE49"),
-	controller:     common.HexToAddress("0x3DBd1B71332f7935dc2DAeFD16C353Ba055d690D"),
-	admin:          common.HexToAddress("0x99CDC01fF619EB512F50161B296D0910a5b06738"),
-	router:         common.HexToAddress("0xD3b06cEbF099CE7DA4AcCf578aaebFDBd6e88a93"),
-	onRamp:         common.HexToAddress("0x28A025d34c830BF212f5D2357C8DcAB32dD92A20"),
-	registryModule: common.HexToAddress("0x176ae8C6C11DD2c031B924CE1A0A43188035f3f6"),
-	wrappedNative:  common.HexToAddress("0x4200000000000000000000000000000000000006"),
-}
-
-func localBaseAnvil(t *testing.T) string {
+// startEthereumFork runs Anvil until the test ends and returns its RPC URL.
+func startEthereumFork(t *testing.T) string {
 	t.Helper()
-	localURL := startAnvilFork(t, baseSepolia)
-	checkAnvilContracts(t, localURL, baseSepolia, baseSepolia.controller)
-	return localURL
-}
-
-// startAnvilFork runs Anvil until the test ends and returns its RPC URL.
-func startAnvilFork(t *testing.T, network evmNetwork) string {
-	t.Helper()
-	rpcURL, block := anvilForkSource(t, network)
+	rpcURL, block := ethereumForkSource(t)
 	listening, exited := launchAnvil(t, rpcURL, block)
 
 	ctx, cancel := context.WithTimeout(t.Context(), anvilStartTimeout)
@@ -94,9 +86,9 @@ func startAnvilFork(t *testing.T, network evmNetwork) string {
 	select {
 	case address = <-listening:
 	case <-exited:
-		t.Fatalf("Anvil exited before its %s fork was ready", network.name)
+		t.Fatal("Anvil exited before its Ethereum fork was ready")
 	case <-ctx.Done():
-		t.Fatalf("timed out starting the Anvil %s fork", network.name)
+		t.Fatal("timed out starting the Anvil Ethereum fork")
 	}
 	host, port, err := net.SplitHostPort(address)
 	portNumber, portErr := strconv.ParseUint(port, 10, 16)
@@ -105,24 +97,18 @@ func startAnvilFork(t *testing.T, network evmNetwork) string {
 	}
 
 	localURL := "http://" + net.JoinHostPort(host, port)
-	checkAnvilFork(t, ctx, localURL, network, block)
-	t.Logf("Anvil %s fork ready at block %d", network.name, block)
+	checkAnvilFork(t, ctx, localURL, block)
+	checkEthereumContracts(t, localURL)
+	t.Logf("Anvil Ethereum fork ready at block %d", block)
 	return localURL
 }
 
-func anvilForkSource(t *testing.T, network evmNetwork) (rpcURL string, block uint64) {
+func ethereumForkSource(t *testing.T) (rpcURL string, block uint64) {
 	t.Helper()
-	rpcURL = os.Getenv(network.envPrefix + "_RPC_URL")
-	if rpcURL == "" {
-		rpcURL = network.defaultRPC
-	}
-	blockNumber := os.Getenv(network.envPrefix + "_FORK_BLOCK")
-	if blockNumber == "" {
-		blockNumber = network.defaultBlock
-	}
-	block, err := strconv.ParseUint(blockNumber, 10, 64)
+	rpcURL = cmp.Or(os.Getenv("CCIP_ETHEREUM_RPC_URL"), ethereumDefaultRPC)
+	block, err := strconv.ParseUint(cmp.Or(os.Getenv("CCIP_ETHEREUM_FORK_BLOCK"), ethereumDefaultBlock), 10, 64)
 	if err != nil || block == 0 {
-		t.Fatalf("%s_FORK_BLOCK must be a positive %s block number", network.envPrefix, network.name)
+		t.Fatal("CCIP_ETHEREUM_FORK_BLOCK must be a positive Ethereum block number")
 	}
 	return rpcURL, block
 }
@@ -163,7 +149,7 @@ func launchAnvil(t *testing.T, rpcURL string, block uint64) (<-chan string, <-ch
 	return listening, exited
 }
 
-func checkAnvilFork(t *testing.T, ctx context.Context, localURL string, network evmNetwork, block uint64) {
+func checkAnvilFork(t *testing.T, ctx context.Context, localURL string, block uint64) {
 	t.Helper()
 	client, err := ethclient.DialContext(ctx, localURL)
 	if err != nil {
@@ -172,8 +158,8 @@ func checkAnvilFork(t *testing.T, ctx context.Context, localURL string, network 
 	defer client.Close()
 
 	chainID, err := client.ChainID(ctx)
-	if err != nil || chainID.Uint64() != network.chainID {
-		t.Fatalf("local Anvil fork failed to report the %s chain ID %d", network.name, network.chainID)
+	if err != nil || chainID.Uint64() != ethereumChainID {
+		t.Fatalf("local Anvil fork failed to report the Ethereum chain ID %d", ethereumChainID)
 	}
 	height, err := client.BlockNumber(ctx)
 	if err != nil || height != block {
@@ -181,9 +167,8 @@ func checkAnvilFork(t *testing.T, ctx context.Context, localURL string, network 
 	}
 }
 
-// checkAnvilContracts fails early when the forked block lacks the expected deployments.
-// wantController is the controller the token points to at that block.
-func checkAnvilContracts(t *testing.T, localURL string, network evmNetwork, wantController common.Address) {
+// checkEthereumContracts fails early when the forked block lacks the expected deployments.
+func checkEthereumContracts(t *testing.T, localURL string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), anvilStartTimeout)
 	defer cancel()
@@ -193,7 +178,7 @@ func checkAnvilContracts(t *testing.T, localURL string, network evmNetwork, want
 	}
 	defer client.Close()
 
-	code, err := client.CodeAt(ctx, network.controller, nil)
+	code, err := client.CodeAt(ctx, ethController, nil)
 	if err != nil || len(code) == 0 {
 		t.Fatal("OnRe BUFFER controller code unavailable on the local fork")
 	}
@@ -202,8 +187,9 @@ func checkAnvilContracts(t *testing.T, localURL string, network evmNetwork, want
 		signature string
 		want      common.Address
 	}{
-		{network.token, "bufferController()", wantController},
-		{network.router, "getWrappedNative()", network.wrappedNative},
+		// ONyc has no controller at the pinned block. The test sets it on the fork.
+		{ethONyc, "bufferController()", common.Address{}},
+		{ethRouter, "getWrappedNative()", ethWrappedNative},
 	} {
 		result, err := client.CallContract(ctx, ethereum.CallMsg{To: &read.contract, Data: evmCalldata(read.signature)}, nil)
 		if err != nil || len(result) != evmWordBytes || common.BytesToAddress(result) != read.want {
@@ -212,60 +198,59 @@ func checkAnvilContracts(t *testing.T, localURL string, network evmNetwork, want
 	}
 }
 
-// evmFork is a client of a local Anvil fork.
-type evmFork struct {
-	t       *testing.T
-	ctx     context.Context
-	rpc     *rpc.Client
-	eth     *ethclient.Client
-	network evmNetwork
+// ethereumFork is a client of the local Anvil fork.
+type ethereumFork struct {
+	t   *testing.T
+	ctx context.Context
+	rpc *rpc.Client
+	eth *ethclient.Client
 }
 
-// connectEVMFork refuses anything but a loopback Anvil, since the tests impersonate accounts.
-func connectEVMFork(t *testing.T, rpcURL string, network evmNetwork) *evmFork {
+// connectEthereumFork refuses anything but a loopback Anvil, since the test impersonates accounts.
+func connectEthereumFork(t *testing.T, rpcURL string) *ethereumFork {
 	t.Helper()
 	endpoint, err := url.Parse(rpcURL)
 	require.NoError(t, err)
 	require.Equal(t, "http", endpoint.Scheme)
 	require.Nil(t, endpoint.User)
 	require.True(t, net.ParseIP(endpoint.Hostname()).IsLoopback(), "EVM fork RPC must be on loopback")
-	ctx, cancel := context.WithTimeout(t.Context(), evmForkTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), ethereumForkTimeout)
 	t.Cleanup(cancel)
 	client, err := rpc.DialOptions(ctx, rpcURL, rpc.WithHTTPClient(&http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}))
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
-	fork := &evmFork{t: t, ctx: ctx, rpc: client, eth: ethclient.NewClient(client), network: network}
+	fork := &ethereumFork{t: t, ctx: ctx, rpc: client, eth: ethclient.NewClient(client)}
 	var version string
 	require.NoError(t, client.CallContext(ctx, &version, "web3_clientVersion"))
 	require.Contains(t, version, "anvil")
 	chainID, err := fork.eth.ChainID(ctx)
 	require.NoError(t, err)
-	require.Equal(t, new(big.Int).SetUint64(network.chainID), chainID)
+	require.Equal(t, big.NewInt(ethereumChainID), chainID)
 	return fork
 }
 
-func (f *evmFork) callOpts() *bind.CallOpts { return &bind.CallOpts{Context: f.ctx} }
+func (f *ethereumFork) callOpts() *bind.CallOpts { return &bind.CallOpts{Context: f.ctx} }
 
-func (f *evmFork) fund(account common.Address) {
+func (f *ethereumFork) fund(account common.Address) {
 	f.t.Helper()
 	require.NoError(f.t, f.rpc.CallContext(f.ctx, nil, "anvil_setBalance", account, evmFundedBalance))
 }
 
-func (f *evmFork) impersonate(account common.Address) {
+func (f *ethereumFork) impersonate(account common.Address) {
 	f.t.Helper()
 	require.NoError(f.t, f.rpc.CallContext(f.ctx, nil, "anvil_impersonateAccount", account))
 	f.fund(account)
 }
 
-func (f *evmFork) stopImpersonating(account common.Address) {
+func (f *ethereumFork) stopImpersonating(account common.Address) {
 	f.t.Helper()
 	require.NoError(f.t, f.rpc.CallContext(f.ctx, nil, "anvil_stopImpersonatingAccount", account))
 }
 
 // newOracle returns a funded account that stands in for the CCIP DON, with its key.
-func (f *evmFork) newOracle() (*bind.TransactOpts, *ecdsa.PrivateKey) {
+func (f *ethereumFork) newOracle() (*bind.TransactOpts, *ecdsa.PrivateKey) {
 	f.t.Helper()
 	key, err := crypto.GenerateKey()
 	require.NoError(f.t, err)
@@ -279,7 +264,7 @@ func (f *evmFork) newOracle() (*bind.TransactOpts, *ecdsa.PrivateKey) {
 }
 
 // advanceNextBlock timestamps the next block evmAccrualSeconds after the current head.
-func (f *evmFork) advanceNextBlock() {
+func (f *ethereumFork) advanceNextBlock() {
 	f.t.Helper()
 	head, err := f.eth.HeaderByNumber(f.ctx, nil)
 	require.NoError(f.t, err)
@@ -287,7 +272,7 @@ func (f *evmFork) advanceNextBlock() {
 }
 
 // tx sends from an impersonated account. A nil recipient deploys data as a contract.
-func (f *evmFork) tx(from common.Address, to *common.Address, data []byte, value *big.Int) *types.Receipt {
+func (f *ethereumFork) tx(from common.Address, to *common.Address, data []byte, value *big.Int) *types.Receipt {
 	f.t.Helper()
 	gas, err := f.eth.EstimateGas(f.ctx, ethereum.CallMsg{From: from, To: to, Data: data, Value: value})
 	require.NoError(f.t, err, "estimate EVM transaction from %s to %v (calldata %.8x)", from, to, data)
@@ -308,7 +293,7 @@ func (f *evmFork) tx(from common.Address, to *common.Address, data []byte, value
 }
 
 // mined waits for a transaction that a contract binding signed and sent.
-func (f *evmFork) mined(tx *types.Transaction, err error) *types.Receipt {
+func (f *ethereumFork) mined(tx *types.Transaction, err error) *types.Receipt {
 	f.t.Helper()
 	require.NoError(f.t, err)
 	receipt, err := bind.WaitMined(f.t.Context(), f.eth, tx)
@@ -317,7 +302,7 @@ func (f *evmFork) mined(tx *types.Transaction, err error) *types.Receipt {
 	return receipt
 }
 
-func (f *evmFork) call(to common.Address, signature string, args ...[]byte) []byte {
+func (f *ethereumFork) call(to common.Address, signature string, args ...[]byte) []byte {
 	f.t.Helper()
 	data := evmCalldata(signature, args...)
 	out, err := f.eth.CallContract(f.ctx, ethereum.CallMsg{To: &to, Data: data}, nil)
@@ -325,12 +310,12 @@ func (f *evmFork) call(to common.Address, signature string, args ...[]byte) []by
 	return out
 }
 
-func (f *evmFork) callUint(to common.Address, signature string, args ...[]byte) *big.Int {
+func (f *ethereumFork) callUint(to common.Address, signature string, args ...[]byte) *big.Int {
 	f.t.Helper()
 	return new(big.Int).SetBytes(f.call(to, signature, args...))
 }
 
-func (f *evmFork) callAddress(to common.Address, signature string, args ...[]byte) common.Address {
+func (f *ethereumFork) callAddress(to common.Address, signature string, args ...[]byte) common.Address {
 	f.t.Helper()
 	return common.BytesToAddress(f.call(to, signature, args...))
 }
@@ -356,7 +341,16 @@ func evmPack(t *testing.T, metadata *bind.MetaData, method string, args ...any) 
 // evmPad encodes an address or a big-endian integer as an ABI word.
 func evmPad(value []byte) []byte { return common.LeftPadBytes(value, evmWordBytes) }
 
-func evmPadUint64(value uint64) []byte { return evmPad(new(big.Int).SetUint64(value).Bytes()) }
+// trimEVMAddress returns the 20-byte form of an address that may arrive as an ABI word.
+func trimEVMAddress(t *testing.T, address []byte) []byte {
+	t.Helper()
+	if len(address) == evmWordBytes {
+		require.Equal(t, make([]byte, evmAddressPadding), address[:evmAddressPadding])
+		address = address[evmAddressPadding:]
+	}
+	require.Len(t, address, common.AddressLength)
+	return address
+}
 
 // evmWord returns the ABI word at index in data.
 func evmWord(data []byte, index int) []byte {
@@ -367,18 +361,4 @@ func evmWordUint(data []byte, index int) *big.Int { return new(big.Int).SetBytes
 
 func evmHasTopic(log *types.Log, topic common.Hash) bool {
 	return len(log.Topics) > 0 && log.Topics[0] == topic
-}
-
-// requireSingleLog returns the only log that contract emitted with topic.
-func requireSingleLog(t *testing.T, receipt *types.Receipt, contract common.Address, topic common.Hash, event string) *types.Log {
-	t.Helper()
-	var found *types.Log
-	for _, log := range receipt.Logs {
-		if log.Address == contract && evmHasTopic(log, topic) {
-			require.Nil(t, found, "one %s per transaction", event)
-			found = log
-		}
-	}
-	require.NotNil(t, found, "missing %s", event)
-	return found
 }

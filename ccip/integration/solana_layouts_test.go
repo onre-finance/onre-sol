@@ -5,13 +5,58 @@ import (
 	"github.com/gagliardetto/solana-go"
 )
 
-// The types below mirror accounts that only the mainnet fork reads, on top of the shared ones
-// in onre_fixture_test.go. Each stops after the last field the migration checks. Borsh decoding
-// ignores the bytes that follow.
+// The account types below mirror onreapp through the last field the test reads. Borsh decoding
+// ignores the bytes that follow. Paths are relative to programs/onreapp/src.
 
-const onreMaxAdmins = 20 // MAX_ADMINS (programs/onreapp/src/constants.rs)
+// onrePricingVector mirrors PricingVector (model/pricer.rs) and OfferVector
+// (instructions/offer/offer_state.rs), which share one layout.
+type onrePricingVector struct {
+	StartTime, BaseTime, BasePrice, APR, PriceFixDuration uint64
+}
 
-// forkOnreState mirrors State (programs/onreapp/src/state.rs) through the BUFFER switch flag.
+// onrePricer mirrors Pricer (model/pricer.rs).
+type onrePricer struct {
+	InstanceID   uint64
+	Mint         solana.PublicKey
+	Denomination uint8
+	Vectors      [onreMaxVectors]onrePricingVector
+	Enabled      bool
+}
+
+// onreMarketStats mirrors MarketStats (state.rs).
+type onreMarketStats struct {
+	APY, CirculatingSupply, NAV uint64
+	NAVAdjustment               int64
+	TVL                         uint64
+	LastUpdatedAt               int64
+	LastUpdatedSlot             uint64
+}
+
+// onreBufferSettings mirrors BufferSettings (model/buffer.rs).
+type onreBufferSettings struct {
+	GrossAPR                            uint64
+	ManagementFeeBPS, PerformanceFeeBPS uint16
+	HighWatermarkEnabled                bool
+}
+
+// onreBufferState mirrors ManagedTokenBufferState (model/buffer.rs), whose settings fields
+// follow each other in the order of BufferSettings.
+type onreBufferState struct {
+	Mint, ReserveVault, ManagementVault, PerformanceVault solana.PublicKey
+	PreviousSupply, HighWatermark                         uint64
+	LastAccrualTimestamp                                  int64
+	Settings                                              onreBufferSettings
+}
+
+// onreSupplyExclusions mirrors ManagedTokenSupplyExclusions (model/supply_exclusions.rs).
+type onreSupplyExclusions struct {
+	Mint          solana.PublicKey
+	TokenAccounts [onreMaxExclusions]solana.PublicKey
+	Count         uint8
+	Amount        uint64
+}
+
+// forkOnreState mirrors State (state.rs) through the BUFFER switch flag.
 type forkOnreState struct {
 	Boss, ProposedBoss   solana.PublicKey
 	Killed               bool
@@ -26,7 +71,7 @@ type forkOnreState struct {
 	PerMintBufferActive  bool
 }
 
-// forkManagedToken mirrors ManagedTokenConfig (programs/onreapp/src/model/managed_token.rs).
+// forkManagedToken mirrors ManagedTokenConfig (model/managed_token.rs).
 type forkManagedToken struct {
 	Mint                                 solana.PublicKey
 	Decimals                             uint8
@@ -36,8 +81,8 @@ type forkManagedToken struct {
 	MarketStats, Multisig, BridgeSettler solana.PublicKey
 }
 
-// forkLegacyOffer mirrors Offer (programs/onreapp/src/instructions/offer/offer_state.rs), a
-// zero-copy repr(C) account whose fields leave no padding, so Borsh reads it too.
+// forkLegacyOffer mirrors Offer (instructions/offer/offer_state.rs), a zero-copy repr(C)
+// account whose fields leave no padding, so Borsh reads it too.
 type forkLegacyOffer struct {
 	TokenIn, TokenOut              solana.PublicKey
 	Vectors                        [onreMaxVectors]onrePricingVector
@@ -47,7 +92,7 @@ type forkLegacyOffer struct {
 }
 
 // forkLegacyRedemptionOffer mirrors RedemptionOffer
-// (programs/onreapp/src/instructions/redemption/redemption_offer_state.rs).
+// (instructions/redemption/redemption_offer_state.rs).
 type forkLegacyRedemptionOffer struct {
 	Offer, TokenIn, TokenOut solana.PublicKey
 	Executed, Requested      bin.Uint128
@@ -58,8 +103,7 @@ type forkLegacyRedemptionOffer struct {
 	Disabled                 bool
 }
 
-// forkLegacyBuffer mirrors the singleton BufferState
-// (programs/onreapp/src/instructions/buffer/state.rs).
+// forkLegacyBuffer mirrors the singleton BufferState (instructions/buffer/state.rs).
 type forkLegacyBuffer struct {
 	Mint                                solana.PublicKey
 	GrossAPR, PreviousSupply            uint64
@@ -69,12 +113,12 @@ type forkLegacyBuffer struct {
 	LastAccrualTimestamp                int64
 }
 
-// forkLegacyExcludedOwners mirrors CirculatingSupplyExcludedAccounts (programs/onreapp/src/state.rs).
+// forkLegacyExcludedOwners mirrors CirculatingSupplyExcludedAccounts (state.rs).
 type forkLegacyExcludedOwners struct {
 	Owners [onreMaxExclusions]solana.PublicKey
 }
 
-// forkLegacyExcludedBalance mirrors CirculatingSupplyExcludedBalance (programs/onreapp/src/state.rs).
+// forkLegacyExcludedBalance mirrors CirculatingSupplyExcludedBalance (state.rs).
 type forkLegacyExcludedBalance struct {
 	Amount uint64
 }

@@ -24,13 +24,14 @@ const (
 	ethVerifierVersion = "CommitteeVerifier 2.0.0"
 	// One test signature satisfies the forked CommitteeVerifier.
 	ethVerifierThreshold = 1
+	// Internal.MessageExecutionState.SUCCESS
+	ccipExecutionSuccess = uint8(2)
+	// An OffRamp records an inner failure without reverting the outer transaction, so gas
+	// estimation can settle on too little for the mint. Supply the token gas budget outright.
+	ethExecuteGasLimit = 2_000_000
 	// Execute takes a gas limit override for the receiver callback; zero keeps the message's.
 	ethNoGasLimitOverride = 0
 )
-
-// ethOffRamp is Ethereum's deployed CCIP 2.0 OffRamp, which ethereum.patch also gives the
-// local Solana Router as the lane's destination.
-var ethOffRamp = common.HexToAddress("0x408428bca0e24A25ac8baAc1b70f64AF257717c3")
 
 // receiveOnEthereum executes the Solana Router's message unchanged on the Ethereum fork's
 // deployed OffRamp and checks the mint. outbound is the message that funded Solana.
@@ -39,22 +40,22 @@ func receiveOnEthereum(t *testing.T, rpcURL string, outbound, inbound []byte, me
 	sent, back := decodeEthereumReturn(t, outbound, inbound, messageID)
 	ret := openEthereumReturn(t, rpcURL, sent, back, messageID)
 	verifiers := ret.requiredVerifiers(inbound)
-	oracle, proof := attestEthereumReturn(t, ret.evmFork, verifiers[0], messageID)
+	oracle, proof := attestEthereumReturn(t, ret.ethereumFork, verifiers[0], messageID)
 
-	require.Equal(t, ret.controller, ret.callAddress(ret.address, "bufferController()"))
-	require.NotEqual(t, ret.receiver, ret.controller)
-	before := readEVMBalances(ret.evmToken, ret.receiver)
+	require.Equal(t, ethController, ret.callAddress(ethONyc, "bufferController()"))
+	require.NotEqual(t, ret.receiver, ethController)
+	before := ret.readBalances(ret.receiver)
 	require.Equal(t, before.supply, before.previousSupply, "BUFFER baseline after source burn")
 	require.Zero(t, ret.executionState())
 
 	ret.advanceNextBlock()
-	oracle.GasLimit = evmExecuteGasLimit
+	oracle.GasLimit = ethExecuteGasLimit
 	receipt := ret.mined(ret.ramp.Execute(oracle, inbound, verifiers, [][]byte{proof}, ethNoGasLimitOverride))
 	ret.assertExecuted(receipt)
 
-	accrued := assertReceiveBufferEvents(t, ret.evmToken, receipt, ret.receiver, ret.amount(), before)
+	accrued := ret.assertMintEvents(receipt, ret.receiver, ret.amount(), before)
 	require.Positive(t, accrued.Sign(), "Ethereum BUFFER accrued before the bridge mint")
-	assertEVMMint(t, ret.evmToken, receipt, ret.receiver, ret.amount(), accrued, before)
+	ret.assertMint(receipt, ret.receiver, ret.amount(), accrued, before)
 	t.Logf("Ethereum return OffRamp=%s execute=%s messageID=%x gas=%d amount=%s bufferMint=%s", ethOffRamp, receipt.TxHash, messageID, receipt.GasUsed, ret.amount(), accrued)
 }
 
@@ -65,14 +66,14 @@ func decodeEthereumReturn(t *testing.T, outbound, inbound []byte, messageID [32]
 	require.NoError(t, err)
 	back, err = protocol.DecodeMessage(inbound)
 	require.NoError(t, err)
-	require.Equal(t, protocol.ChainSelector(ethSolanaSelector), back.SourceChainSelector)
-	require.Equal(t, protocol.ChainSelector(ethSourceSelector), back.DestChainSelector)
+	require.Equal(t, protocol.ChainSelector(solanaSelector), back.SourceChainSelector)
+	require.Equal(t, protocol.ChainSelector(ethereumSelector), back.DestChainSelector)
 	require.Equal(t, sent.DestChainSelector, back.SourceChainSelector)
 	require.Equal(t, sent.SourceChainSelector, back.DestChainSelector)
 	require.Equal(t, [32]byte(crypto.Keccak256Hash(inbound)), messageID)
 	require.NotNil(t, sent.TokenTransfer)
 	require.NotNil(t, back.TokenTransfer)
-	require.Equal(t, onreEVMAddress(t, sent.Sender), []byte(back.Receiver))
+	require.Equal(t, trimEVMAddress(t, sent.Sender), []byte(back.Receiver))
 	require.Equal(t, []byte(back.Receiver), []byte(back.TokenTransfer.TokenReceiver))
 	require.Equal(t, sent.TokenTransfer.DestTokenAddress, back.TokenTransfer.SourceTokenAddress)
 	amount := big.NewInt(onreBridgeAmount)
@@ -85,7 +86,7 @@ func decodeEthereumReturn(t *testing.T, outbound, inbound []byte, messageID [32]
 
 // ethereumReturn is a Solana message that the fork's deployed OffRamp executes.
 type ethereumReturn struct {
-	evmToken
+	*ethereumFork
 	back      *protocol.Message
 	messageID [32]byte
 	receiver  common.Address
@@ -94,19 +95,18 @@ type ethereumReturn struct {
 	pool      *poolbinding.BurnMintTokenPool
 }
 
-// openEthereumReturn checks the deployed OffRamp and the pool that sendFromEthereum deployed.
+// openEthereumReturn checks the deployed OffRamp and the pool that connectEthereum deployed.
 func openEthereumReturn(t *testing.T, rpcURL string, sent, back *protocol.Message, messageID [32]byte) *ethereumReturn {
 	t.Helper()
-	fork := connectEVMFork(t, rpcURL, ethereumMainnet)
 	ret := &ethereumReturn{
-		evmToken: evmToken{evmFork: fork, address: ethereumMainnet.token, controller: ethereumMainnet.controller},
-		back:     back, messageID: messageID, receiver: common.BytesToAddress(back.Receiver),
+		ethereumFork: connectEthereumFork(t, rpcURL),
+		back:         back, messageID: messageID, receiver: common.BytesToAddress(back.Receiver),
 	}
-	require.Equal(t, ret.address.Bytes(), onreEVMAddress(t, sent.TokenTransfer.SourceTokenAddress))
-	require.Equal(t, ret.address.Bytes(), []byte(back.TokenTransfer.DestTokenAddress))
+	require.Equal(t, ethONyc.Bytes(), trimEVMAddress(t, sent.TokenTransfer.SourceTokenAddress))
+	require.Equal(t, ethONyc.Bytes(), []byte(back.TokenTransfer.DestTokenAddress))
 	require.Equal(t, ethOffRamp.Bytes(), []byte(back.OffRampAddress))
 	ret.openOffRamp()
-	ret.openPool(common.BytesToAddress(onreEVMAddress(t, sent.TokenTransfer.SourcePoolAddress)))
+	ret.openPool(common.BytesToAddress(trimEVMAddress(t, sent.TokenTransfer.SourcePoolAddress)))
 	return ret
 }
 
@@ -121,15 +121,15 @@ func (r *ethereumReturn) openOffRamp() {
 	require.Equal(r.t, ethOffRampVersion, version)
 	staticConfig, err := r.ramp.GetStaticConfig(opts)
 	require.NoError(r.t, err)
-	require.EqualValues(r.t, ethSourceSelector, staticConfig.LocalChainSelector)
-	r.lane, err = r.ramp.GetSourceChainConfig(opts, ethSolanaSelector)
+	require.EqualValues(r.t, ethereumSelector, staticConfig.LocalChainSelector)
+	r.lane, err = r.ramp.GetSourceChainConfig(opts, solanaSelector)
 	require.NoError(r.t, err)
 	require.True(r.t, r.lane.IsEnabled)
 	require.Contains(r.t, r.lane.OnRamps, []byte(r.back.OnRampAddress))
 
 	router, err := routerbinding.NewRouter(r.lane.Router, r.eth)
 	require.NoError(r.t, err)
-	registered, err := router.IsOffRamp(opts, ethSolanaSelector, ethOffRamp)
+	registered, err := router.IsOffRamp(opts, solanaSelector, ethOffRamp)
 	require.NoError(r.t, err)
 	require.True(r.t, registered)
 }
@@ -140,10 +140,10 @@ func (r *ethereumReturn) openPool(address common.Address) {
 	var err error
 	r.pool, err = poolbinding.NewBurnMintTokenPool(address, r.eth)
 	require.NoError(r.t, err)
-	remotePools, err := r.pool.GetRemotePools(opts, ethSolanaSelector)
+	remotePools, err := r.pool.GetRemotePools(opts, solanaSelector)
 	require.NoError(r.t, err)
 	require.Contains(r.t, remotePools, []byte(r.back.TokenTransfer.SourcePoolAddress))
-	remoteToken, err := r.pool.GetRemoteToken(opts, ethSolanaSelector)
+	remoteToken, err := r.pool.GetRemoteToken(opts, solanaSelector)
 	require.NoError(r.t, err)
 	require.Equal(r.t, remoteToken, []byte(r.back.TokenTransfer.SourceTokenAddress))
 }
@@ -178,15 +178,15 @@ func (r *ethereumReturn) assertExecuted(receipt *types.Receipt) {
 			require.NoError(r.t, err)
 			require.Equal(r.t, ccipExecutionSuccess, event.State, "OffRamp execution failed, return data %x", event.ReturnData)
 			require.Equal(r.t, r.messageID, event.MessageId)
-			require.EqualValues(r.t, ethSolanaSelector, event.SourceChainSelector)
+			require.EqualValues(r.t, solanaSelector, event.SourceChainSelector)
 			require.EqualValues(r.t, r.back.SequenceNumber, event.MessageNumber)
 			executed = true
 		}
 		if log.Address == r.pool.Address() && evmHasTopic(log, (poolbinding.BurnMintTokenPoolReleasedOrMinted{}).Topic()) {
 			event, err := r.pool.ParseReleasedOrMinted(*log)
 			require.NoError(r.t, err)
-			require.EqualValues(r.t, ethSolanaSelector, event.RemoteChainSelector)
-			require.Equal(r.t, r.address, event.Token)
+			require.EqualValues(r.t, solanaSelector, event.RemoteChainSelector)
+			require.Equal(r.t, ethONyc, event.Token)
 			require.Equal(r.t, ethOffRamp, event.Sender)
 			require.Equal(r.t, r.receiver, event.Recipient)
 			require.Equal(r.t, r.amount(), event.Amount)
@@ -199,12 +199,12 @@ func (r *ethereumReturn) assertExecuted(receipt *types.Receipt) {
 
 // attestEthereumReturn makes one oracle the CommitteeVerifier's quorum for Solana and signs
 // the message as that oracle, which also executes it.
-func attestEthereumReturn(t *testing.T, fork *evmFork, resolverAddress common.Address, messageID [32]byte) (*bind.TransactOpts, []byte) {
+func attestEthereumReturn(t *testing.T, fork *ethereumFork, resolverAddress common.Address, messageID [32]byte) (*bind.TransactOpts, []byte) {
 	t.Helper()
 	opts := fork.callOpts()
 	resolver, err := resolverbinding.NewVersionedVerifierResolver(resolverAddress, fork.eth)
 	require.NoError(t, err)
-	verifierAddress, err := resolver.GetOutboundImplementation(opts, ethSolanaSelector, nil)
+	verifierAddress, err := resolver.GetOutboundImplementation(opts, solanaSelector, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, common.Address{}, verifierAddress)
 	verifier, err := verifierbinding.NewCommitteeVerifier(verifierAddress, fork.eth)
@@ -224,7 +224,7 @@ func attestEthereumReturn(t *testing.T, fork *evmFork, resolverAddress common.Ad
 
 // signEthereumProof returns the verifier's version tag, by which the resolver finds the
 // verifier, followed by the signature.
-func signEthereumProof(t *testing.T, fork *evmFork, verifier *verifierbinding.CommitteeVerifier, key *ecdsa.PrivateKey, messageID [32]byte) (common.Address, []byte) {
+func signEthereumProof(t *testing.T, fork *ethereumFork, verifier *verifierbinding.CommitteeVerifier, key *ecdsa.PrivateKey, messageID [32]byte) (common.Address, []byte) {
 	t.Helper()
 	tag, err := verifier.VersionTag(fork.callOpts())
 	require.NoError(t, err)
@@ -235,18 +235,18 @@ func signEthereumProof(t *testing.T, fork *evmFork, verifier *verifierbinding.Co
 	return signer, append(tag[:], signatures...)
 }
 
-func setEthereumVerifierSigner(t *testing.T, fork *evmFork, verifier *verifierbinding.CommitteeVerifier, signer common.Address) {
+func setEthereumVerifierSigner(t *testing.T, fork *ethereumFork, verifier *verifierbinding.CommitteeVerifier, signer common.Address) {
 	t.Helper()
 	address := verifier.Address()
 	owner, err := verifier.Owner(fork.callOpts())
 	require.NoError(t, err)
 	fork.impersonate(owner)
 	configure := evmPack(t, verifierbinding.CommitteeVerifierMetaData, "applySignatureConfigs", []uint64{}, []verifierbinding.SignatureQuorumValidatorSignatureConfig{{
-		SourceChainSelector: ethSolanaSelector, Threshold: ethVerifierThreshold, Signers: []common.Address{signer},
+		SourceChainSelector: solanaSelector, Threshold: ethVerifierThreshold, Signers: []common.Address{signer},
 	}})
 	fork.tx(owner, &address, configure, nil)
 	fork.stopImpersonating(owner)
-	config, err := verifier.GetSignatureConfig(fork.callOpts(), ethSolanaSelector)
+	config, err := verifier.GetSignatureConfig(fork.callOpts(), solanaSelector)
 	require.NoError(t, err)
 	require.Equal(t, uint8(ethVerifierThreshold), config.Threshold)
 	require.Equal(t, []common.Address{signer}, config.Signers)

@@ -1,4 +1,4 @@
-// Run in the pinned Chainlink CCIP contracts/tests/ccip package.
+// run.sh copies these files into the pinned Chainlink CCIP contracts/tests/ccip package.
 package contracts
 
 import (
@@ -7,8 +7,9 @@ import (
 	"testing"
 
 	"github.com/gagliardetto/solana-go/rpc"
-	"github.com/smartcontractkit/chainlink-ccv/protocol"
 	"github.com/stretchr/testify/require"
+
+	"github.com/smartcontractkit/chainlink-ccv/protocol"
 
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/gobindings/v2/latest/ccip_offramp"
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/tests/config"
@@ -18,39 +19,56 @@ import (
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/tokens"
 )
 
-func TestOnReEthereumRoundTrip(t *testing.T) {
-	rpcURL := localEthereumAnvil(t)
-	env, fixture, pool := newOnreBridge(t, 0)
-	runOnReEthereumRoundTrip(t, rpcURL, env, fixture, pool)
+// TestOnReMainnetRoundTrip starts from the programs and accounts deployed on mainnet, upgrades
+// onreapp, takes ONyc through the transition checklist, then bridges 1 ONyc from Ethereum to
+// Solana and back. The step numbers are those of docs/MODULAR_TRANSITION_CHECKLIST.md.
+func TestOnReMainnetRoundTrip(t *testing.T) {
+	ethereumURL := startEthereumFork(t)
+	prepareMainnetFork(t)
+	env := newOnreBridgeEnv(t)
+
+	upgradeOnreapp(t, env) // Step 2.
+
+	transition := newOnreTransition(t, env)
+	transition.registerWithMintLimits()      // Steps 3 and 4.
+	transition.createPricerFromMainOffer()   // Step 5.
+	transition.createPerMintAccounts()       // Steps 6, 7 and 8.
+	transition.createMintMultisig()          // Step 9.
+	transition.switchBufferAndRetireOffers() // Steps 18, 19 and 20.
+
+	lane := connectEthereum(t, ethereumURL, transition.pool.Mint, transition.pool.PoolConfig)
+	transition.connectPool(lane.poolAddress) // Step 26.
+	transition.moveMintAuthorityToMultisig() // Step 27.
+	transition.createUserTokenAccount()      // Refreshes the market stats, step 21.
+	transition.assertStartingState()         // Part of step 25; each transfer checks the NAV.
+	transition.enableBufferAccrual()         // The settings instruction of step 22.
+
+	bridgeRoundTrip(t, transition.onreFork, lane, ethereumURL)
 }
 
-func runOnReEthereumRoundTrip(t *testing.T, rpcURL string, env *testutils.TestEnv, fixture *onreFixture, pool tokens.TokenPool) {
+func bridgeRoundTrip(t *testing.T, fork *onreFork, lane *ethereumLane, ethereumURL string) {
 	t.Helper()
-	ctx := env.Ctx()
-	user := testutils.User.PublicKey()
+	encoded, messageID := lane.send(testutils.User.PublicKey())
+	message := decodeEthereumMessage(t, encoded, messageID, fork.pool)
+	remotePool := trimEVMAddress(t, message.TokenTransfer.SourcePoolAddress)
+	require.Equal(t, lane.poolAddress.Bytes(), remotePool)
+	remoteToken := trimEVMAddress(t, message.TokenTransfer.SourceTokenAddress)
+	remoteUser := trimEVMAddress(t, message.Sender)
 
-	encoded, messageID := sendFromEthereum(t, rpcURL, pool.Mint, pool.PoolConfig, user)
-	message := decodeEthereumMessage(t, encoded, messageID, pool)
-	transfer := message.TokenTransfer
-
-	remotePool := onreEVMAddress(t, transfer.SourcePoolAddress)
-	remoteToken := onreEVMAddress(t, transfer.SourceTokenAddress)
-	remoteUser := onreEVMAddress(t, message.Sender)
-	registerOnrePool(t, env, fixture, &pool, transfer.SourceTokenAddress, remotePool)
-	submit := prepareOnreBridge(t, env, pool)
-	require.Zero(t, fixture.snapshot(t, ctx, env.Client).UserBalance)
-	result := receiveOnreBridge(t, env, fixture, pool, submit, encoded)
-	require.Equal(t, uint64(onreBridgeAmount), fixture.snapshot(t, ctx, env.Client).UserBalance)
+	fork.trustInboundVerifier()
+	require.Zero(t, fork.snapshot().UserBalance)
+	result := fork.receive(encoded)
+	require.Equal(t, uint64(onreBridgeAmount), fork.snapshot().UserBalance)
 	assertSolanaExecuted(t, result, message, messageID)
 	t.Logf("Ethereum to Solana message ID 0x%x", messageID)
 
-	decoded, returned, returnID := sendOnreBridge(t, env, fixture, pool, submit, remoteUser, remoteToken)
-	require.Zero(t, fixture.snapshot(t, ctx, env.Client).UserBalance)
+	decoded, returned, returnID := fork.send(remoteUser, remoteToken)
+	require.Zero(t, fork.snapshot().UserBalance)
 	require.Equal(t, protocol.SequenceNumber(1), decoded.SequenceNumber)
 	require.Equal(t, config.CcipRouterProgram.Bytes(), []byte(decoded.OnRampAddress))
 	require.Equal(t, ethOffRamp.Bytes(), []byte(decoded.OffRampAddress))
 	t.Logf("Solana to Ethereum message ID 0x%x", returnID)
-	receiveOnEthereum(t, rpcURL, encoded, returned, returnID)
+	receiveOnEthereum(t, ethereumURL, encoded, returned, returnID)
 }
 
 // decodeEthereumMessage checks the message Solana is about to execute against its own accounts.
@@ -59,9 +77,9 @@ func decodeEthereumMessage(t *testing.T, encoded []byte, messageID [32]byte, poo
 	require.Equal(t, messageID[:], eth.Keccak256(encoded))
 	message, err := protocol.DecodeMessage(encoded)
 	require.NoError(t, err)
-	require.Equal(t, protocol.ChainSelector(ethSourceSelector), message.SourceChainSelector)
-	require.Equal(t, protocol.ChainSelector(ethSolanaSelector), message.DestChainSelector)
-	require.Equal(t, evmPad(ethereumMainnet.onRamp.Bytes()), []byte(message.OnRampAddress))
+	require.Equal(t, protocol.ChainSelector(ethereumSelector), message.SourceChainSelector)
+	require.Equal(t, protocol.ChainSelector(solanaSelector), message.DestChainSelector)
+	require.Equal(t, evmPad(ethOnRamp.Bytes()), []byte(message.OnRampAddress))
 	require.Equal(t, config.CcipOfframpProgram.Bytes(), []byte(message.OffRampAddress))
 	require.NotZero(t, message.SequenceNumber)
 	require.Empty(t, message.Data)
