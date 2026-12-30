@@ -39,6 +39,7 @@ Ethereum mainnet fork and a Solana mainnet snapshot.
   `onre-devnet-test` and `onre-devnet-dev` features pick the onreapp deployment to CPI;
   without a feature it is mainnet prod. `sha2` is a dev-dependency for the
   discriminator test.
+- `src/lib.rs`: `declare_id!` follows the same features (see [Program ID](#program-id)).
 
 Settlement is mandatory. Without the settlement accounts, every bridge mint and burn
 fails. It also fails when onreapp rejects the settlement, for example:
@@ -76,9 +77,11 @@ Built for sBPFv3, as upstream builds (`contracts/scripts/verify_build.sh`):
 cd ccip
 cargo test -p burnmint-token-pool --lib                    # upstream's tests and onre.rs
 cargo build-sbf --manifest-path programs/burnmint-token-pool/Cargo.toml \
-  --arch v3 --tools-version v1.57 --sbf-out-dir target/deploy \
+  --arch v3 --tools-version v1.57 --sbf-out-dir target/deploy-devnet-test \
   --features onre-devnet-test -- --locked                  # or onre-devnet-dev; none = prod
 ```
+
+Build the default variant into `target/deploy`, where the local integration test reads it.
 
 - Upstream builds releases with `solana-verify` on the Solana 4.3.0 image. The local
   build above was run with `cargo-build-sbf` 4.1.0 and platform-tools v1.57.
@@ -92,17 +95,46 @@ To generate just the pool IDL with Anchor 1.1.2, run from `ccip/`:
 
 ```bash
 mkdir -p target/idl
-anchor idl build -p burnmint_token_pool -o target/idl/burnmint_token_pool.json
+anchor idl build -p burnmint_token_pool -o target/idl/burnmint_token_pool.json \
+  -- --features onre-devnet-test
 ```
 
-Before the first deployment, put the program keypair's address in `declare_id!`
-(`src/lib.rs`) and `Anchor.toml`, and rebuild. The upstream id is still in place.
-`cargo build-sbf` generates `target/deploy/burnmint_token_pool-keypair.json` on its
-first build.
+## Program ID
+
+| Build | Pool program ID |
+|---|---|
+| `onre-devnet-test` | `GKMgcFEez9Lh4PDmHheMqGQavFyYqCpvfJDahdoo8q9Z` |
+| `onre-devnet-dev` | not set; still upstream's `41FGToCmdaWa1dgZLKFAjvmx6e6AjVTX7SVRibvsMGVB` |
+| no feature (mainnet) | not set; still upstream's `41FGToCmdaWa1dgZLKFAjvmx6e6AjVTX7SVRibvsMGVB` |
+
+**The mainnet ID is a placeholder.** `41FGToCm…` is Chainlink's own pool, under Chainlink's
+upgrade authority. OnRe cannot deploy there, and a pool signer PDA derived from it belongs
+to Chainlink's program. Before a mainnet deployment, and before creating the mainnet mint
+multisig, put the program keypair's address in `declare_id!` (`src/lib.rs`), `Anchor.toml`
+and the ID test in `src/onre.rs`, and rebuild. The multisig's signers cannot change, and one
+of them is the pool signer PDA derived from this ID. The local integration test loads the
+default build at Chainlink's ID, so update the test in the same change.
+
+Keep program keypairs outside the repository. `cargo build-sbf` generates a random
+`burnmint_token_pool-keypair.json` in its output directory. Do not deploy with it: pass the
+real keypair as `--program-id`.
+
+## Upgrade authority
+
+The pool's upgrade authority must be the Squads vault that holds onreapp's upgrade
+authority (devnet: `97RmNBHhvSKa6px49mD66DeBrjc691yDVzXDkvANah85`). Transfer it after the
+first deployment and before the pool signer gets any mint power, that is before mint
+authority moves to the multisig.
+
+The upgrade authority is equivalent to ONyc's mint authority. Even without an upgrade, it
+can call `transfer_mint_authority_to_multisig` and `transfer_mint_authority_to_pda_signer`,
+which move mint authority with the pool signer's signature.
 
 ## On-chain setup
 
 ### onreapp (boss)
+
+Before step 3, the pool's [upgrade authority](#upgrade-authority) is the Squads vault.
 
 1. The managed mint has an initialized per-mint BUFFER.
 2. `set_managed_token_bridge_settler(pool_signer)`, where

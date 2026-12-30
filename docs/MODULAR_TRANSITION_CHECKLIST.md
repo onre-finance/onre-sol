@@ -57,11 +57,11 @@ Fund the vault before transition step 3. It pays about 0.065 SOL in rent for the
     - From this step, the refresh job must call `refresh_managed_token_supply_exclusions` with the stored token accounts in order and the legacy cache as `legacy_excluded_balance`. Select the instruction based on whether the per-mint PDA is initialized. `update_circulating_supply_excluded_balance` now fails, even though ONyc still uses the legacy BUFFER. Continue to run `refresh_market_stats` after the exclusion refresh until step 19.
 7. Select ONyc's market stats: `set_managed_token_market_stats` with the legacy `["market_stats"]` singleton, or `initialize_managed_token_market_stats` for a per-mint account.
 8. `initialize_managed_token_buffer` for ONyc. It stays inactive until step 19. The switch creates the ONyc ATAs of its three vaults if they are missing.
-9. Create the SPL mint multisig now, even if CCIP comes much later (system `create_account` + `InitializeMultisig` under ONyc's token program):
+9. Create the SPL mint multisig now, even if CCIP comes much later (system `create_account` + `InitializeMultisig` under ONyc's token program). The CCIP pool's final program ID must exist first: the pool signer PDA is derived from it, and the multisig's signers cannot change. The pool's mainnet build still declares Chainlink's ID as a placeholder, so [set OnRe's ID](../ccip/README.md#program-id) before this step.
     - `m = 1`;
     - signers: the program's `["mint_authority"]` PDA and the CCIP BurnMint pool's signer PDA, and nothing else.
 
-    The signer set cannot change later. With `m = 1`, every signer can mint without the program's caps and can move mint authority away with SPL `set_authority`; after that the program cannot mint and the step 28 rollback fails. Add only program addresses that cannot do this, never a wallet. Creating the multisig changes nothing: the PDA stays mint authority, and the program ignores the multisig while minting is direct.
+    The signer set cannot change later. With `m = 1`, every signer can mint without the program's caps and can move mint authority away with SPL `set_authority`; after that the program cannot mint and the step 28 rollback fails. Add only these two program addresses, never a wallet. onreapp moves mint authority only when the boss signs. The CCIP pool moves it when its upgrade authority signs, even without an upgrade, so that authority must be the Squads vault that holds onreapp's upgrade authority before step 27. Creating the multisig changes nothing: the PDA stays mint authority, and the program ignores the multisig while minting is direct.
 
 ## C. Run both side by side (partners move at their own pace)
 
@@ -124,7 +124,7 @@ Not before step 19: legacy instructions only mint directly, so with a multisig t
 
 26. Prepare. None of this changes who can mint:
     1. Use the step 9 multisig.
-    2. Set up the CCIP token pool for ONyc on the Chainlink side.
+    2. Set up the CCIP token pool for ONyc on the Chainlink side. After its first deployment, transfer the pool's [upgrade authority](../ccip/README.md#upgrade-authority) to the Squads vault that holds onreapp's, and verify it before step 27.
     3. Check that every client already passes the multisig (step 12). Saved `mint_to` Squads transactions must pass it too.
     4. Set the pool signer with `set_managed_token_bridge_settler` and register the pool lookup table with the accounts needed for bridge settlement.
 27. Make the switch in **one** Squads transaction, in this order:
