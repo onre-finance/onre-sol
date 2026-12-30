@@ -8,52 +8,20 @@ pub(crate) struct ConfigurableVaultInit<const KIND: u8> {
 }
 
 impl<const KIND: u8> ConfigurableVaultInit<KIND> {
+    const KIND: ConfigurableVaultKind = match ConfigurableVaultKind::from_u8(KIND) {
+        Some(kind) => kind,
+        None => panic!("invalid configurable vault kind"),
+    };
+    const SEEDS: [&'static [u8]; 2] = [seeds::CONFIGURABLE_VAULT, Self::KIND.seed()];
+
     fn kind() -> ConfigurableVaultKind {
-        match KIND {
-            0 => ConfigurableVaultKind::OfferFee,
-            1 => ConfigurableVaultKind::ManagementFee,
-            2 => ConfigurableVaultKind::PerformanceFee,
-            3 => ConfigurableVaultKind::PropAmmBuyFee,
-            4 => ConfigurableVaultKind::OfferProceeds,
-            5 => ConfigurableVaultKind::PropAmmProceeds,
-            6 => ConfigurableVaultKind::PermissionlessOfferFee,
-            7 => ConfigurableVaultKind::RedemptionFee,
-            8 => ConfigurableVaultKind::PropAmmSellFee,
-            _ => unreachable!("invalid configurable vault kind"),
-        }
+        Self::KIND
     }
 }
 
 impl<const KIND: u8> PdaAccountInit for ConfigurableVaultInit<KIND> {
     fn pda_seed_prefixes() -> &'static [&'static [u8]] {
-        match Self::kind() {
-            ConfigurableVaultKind::OfferFee => &[seeds::CONFIGURABLE_VAULT, seeds::OFFER_FEE_VAULT],
-            ConfigurableVaultKind::ManagementFee => {
-                &[seeds::CONFIGURABLE_VAULT, seeds::MANAGEMENT_FEE_VAULT]
-            }
-            ConfigurableVaultKind::PerformanceFee => {
-                &[seeds::CONFIGURABLE_VAULT, seeds::PERFORMANCE_FEE_VAULT]
-            }
-            ConfigurableVaultKind::PropAmmBuyFee => {
-                &[seeds::CONFIGURABLE_VAULT, seeds::PROP_AMM_BUY_FEE_VAULT]
-            }
-            ConfigurableVaultKind::OfferProceeds => {
-                &[seeds::CONFIGURABLE_VAULT, seeds::OFFER_PROCEEDS_VAULT]
-            }
-            ConfigurableVaultKind::PropAmmProceeds => {
-                &[seeds::CONFIGURABLE_VAULT, seeds::PROP_AMM_PROCEEDS_VAULT]
-            }
-            ConfigurableVaultKind::PermissionlessOfferFee => &[
-                seeds::CONFIGURABLE_VAULT,
-                seeds::PERMISSIONLESS_OFFER_FEE_VAULT,
-            ],
-            ConfigurableVaultKind::RedemptionFee => {
-                &[seeds::CONFIGURABLE_VAULT, seeds::REDEMPTION_FEE_VAULT]
-            }
-            ConfigurableVaultKind::PropAmmSellFee => {
-                &[seeds::CONFIGURABLE_VAULT, seeds::PROP_AMM_SELL_FEE_VAULT]
-            }
-        }
+        &Self::SEEDS
     }
 
     fn init_space() -> usize {

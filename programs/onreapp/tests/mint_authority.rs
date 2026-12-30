@@ -323,8 +323,17 @@ fn test_mint_to_creates_boss_token_account() {
 
 #[test]
 fn test_mint_to_works_with_updated_onyc_mint() {
-    let (mut svm, payer, _onyc_mint) = setup_initialized();
+    let (mut svm, payer, old_mint) = setup_initialized();
     let boss = payer.pubkey();
+
+    // The old mint's per-mint list left a nonzero mirror without a legacy owner list.
+    create_token_account(&mut svm, &old_mint, &boss, 123_000_000);
+    set_and_refresh_circulating_supply_exclusions(&mut svm, &payer, &old_mint, &[boss]);
+    svm.set_account(
+        find_circulating_supply_excluded_accounts_pda().0,
+        Default::default(),
+    )
+    .unwrap();
 
     // Create new onyc mint and update state
     let new_onyc_mint = create_mint(&mut svm, &payer, 9, &boss);
@@ -352,6 +361,7 @@ fn test_mint_to_works_with_updated_onyc_mint() {
 
     let boss_new_ata = get_associated_token_address(&boss, &new_onyc_mint);
     assert_eq!(get_token_balance(&svm, &boss_new_ata), 500_000_000);
+    assert_eq!(read_market_stats(&svm).circulating_supply, 500_000_000);
 }
 
 #[test]

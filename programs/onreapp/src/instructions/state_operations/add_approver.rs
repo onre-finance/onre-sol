@@ -46,7 +46,7 @@ pub struct AddApprover<'info> {
 /// - Adds an account that can provide valid approval signatures
 /// - Affects all future offer operations requiring approval
 pub fn add_approver(ctx: Context<AddApprover>, approver: Pubkey) -> Result<()> {
-    let state = &mut ctx.accounts.state;
+    let state: &mut State = &mut ctx.accounts.state;
 
     if approver == Pubkey::default() {
         return Err(error!(crate::OnreError::InvalidApprover));
@@ -56,30 +56,17 @@ pub fn add_approver(ctx: Context<AddApprover>, approver: Pubkey) -> Result<()> {
         return Err(error!(crate::OnreError::ApproverAlreadyExists));
     }
 
-    // Check if approver1 is empty (default pubkey)
-    if state.approver1 == Pubkey::default() {
-        state.approver1 = approver;
+    // The first empty slot.
+    let slot = [&mut state.approver1, &mut state.approver2]
+        .into_iter()
+        .find(|slot| **slot == Pubkey::default())
+        .ok_or_else(|| error!(crate::OnreError::BothApproversFilled))?;
+    *slot = approver;
 
-        emit!(ApproverAddedEvent {
-            approver,
-            boss: ctx.accounts.boss.key(),
-        });
+    emit!(ApproverAddedEvent {
+        approver,
+        boss: ctx.accounts.boss.key(),
+    });
 
-        return Ok(());
-    }
-
-    // Check if approver2 is empty
-    if state.approver2 == Pubkey::default() {
-        state.approver2 = approver;
-
-        emit!(ApproverAddedEvent {
-            approver,
-            boss: ctx.accounts.boss.key(),
-        });
-
-        return Ok(());
-    }
-
-    // Both slots are filled
-    Err(error!(crate::OnreError::BothApproversFilled))
+    Ok(())
 }

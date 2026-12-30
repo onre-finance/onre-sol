@@ -1,4 +1,5 @@
 use super::*;
+use onreapp::instructions::supply_exclusions_address;
 
 pub fn build_initialize_ix(boss: &Pubkey, onyc_mint: &Pubkey) -> Instruction {
     let (state_pda, _) = find_state_pda();
@@ -382,6 +383,8 @@ pub fn build_mint_to_ix(
     build_mint_to_ix_for_offer(boss, onyc_mint, amount, token_program, &Pubkey::default())
 }
 
+/// Builds the fixed accounts. Append the active exclusion token accounts as
+/// readonly remaining accounts in configured order.
 pub fn build_mint_to_ix_for_offer(
     boss: &Pubkey,
     onyc_mint: &Pubkey,
@@ -393,6 +396,7 @@ pub fn build_mint_to_ix_for_offer(
     let (mint_authority_pda, _) = find_mint_authority_pda();
     let (market_stats_pda, _) = find_market_stats_pda();
     let (excluded_balance_pda, _) = find_circulating_supply_excluded_balance_pda();
+    let supply_exclusions_pda = supply_exclusions_address(&PROGRAM_ID, onyc_mint);
     let buffer_state_pda = find_buffer_state_pda().0;
     let boss_onyc_ata = derive_ata(boss, onyc_mint, token_program);
     let buffer_vault_onyc = derive_ata(
@@ -426,7 +430,20 @@ pub fn build_mint_to_ix_for_offer(
             AccountMeta::new(management_fee_vault_onyc, false),
             AccountMeta::new(performance_fee_vault_onyc, false),
             AccountMeta::new(market_stats_pda, false),
-            AccountMeta::new_readonly(excluded_balance_pda, false),
+            AccountMeta::new(excluded_balance_pda, false),
+            // Per-mint accounts, `None` until the ONyc BUFFER switch: managed token,
+            // mint multisig, BUFFER state, Pricer, reserve/management/performance ATAs,
+            // and selected market stats.
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new_readonly(PROGRAM_ID, false),
+            AccountMeta::new(supply_exclusions_pda, false),
+            AccountMeta::new_readonly(find_circulating_supply_excluded_accounts_pda().0, false),
         ],
         data,
     }
@@ -499,128 +516,6 @@ pub fn configure_main_offer_with_asset_and_apr(
     (token_in_mint, main_offer)
 }
 
-pub fn build_get_nav_ix(token_in_mint: &Pubkey, token_out_mint: &Pubkey) -> Instruction {
-    let (offer_pda, _) = find_offer_pda(token_in_mint, token_out_mint);
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(offer_pda, false),
-            AccountMeta::new_readonly(*token_in_mint, false),
-            AccountMeta::new_readonly(*token_out_mint, false),
-        ],
-        data: ix_discriminator("get_nav").to_vec(),
-    }
-}
-
-pub fn build_get_apy_ix(token_in_mint: &Pubkey, token_out_mint: &Pubkey) -> Instruction {
-    let (offer_pda, _) = find_offer_pda(token_in_mint, token_out_mint);
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(offer_pda, false),
-            AccountMeta::new_readonly(*token_in_mint, false),
-            AccountMeta::new_readonly(*token_out_mint, false),
-        ],
-        data: ix_discriminator("get_apy").to_vec(),
-    }
-}
-
-pub fn build_get_nav_adjustment_ix(token_in_mint: &Pubkey, token_out_mint: &Pubkey) -> Instruction {
-    let (offer_pda, _) = find_offer_pda(token_in_mint, token_out_mint);
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(offer_pda, false),
-            AccountMeta::new_readonly(*token_in_mint, false),
-            AccountMeta::new_readonly(*token_out_mint, false),
-        ],
-        data: ix_discriminator("get_nav_adjustment").to_vec(),
-    }
-}
-
-pub fn build_get_tvl_ix(
-    _boss: &Pubkey,
-    token_in_mint: &Pubkey,
-    token_out_mint: &Pubkey,
-) -> Instruction {
-    let (offer_pda, _) = find_offer_pda(token_in_mint, token_out_mint);
-    let (vault_authority_pda, _) = find_offer_vault_authority_pda();
-    let vault_token_out_ata = get_associated_token_address(&vault_authority_pda, token_out_mint);
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(offer_pda, false),
-            AccountMeta::new_readonly(*token_in_mint, false),
-            AccountMeta::new_readonly(*token_out_mint, false),
-            AccountMeta::new_readonly(vault_authority_pda, false),
-            AccountMeta::new_readonly(vault_token_out_ata, false),
-            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
-        ],
-        data: ix_discriminator("get_tvl").to_vec(),
-    }
-}
-
-pub fn build_get_circulating_supply_ix(_boss: &Pubkey, onyc_mint: &Pubkey) -> Instruction {
-    let (state_pda, _) = find_state_pda();
-    let (vault_authority_pda, _) = find_offer_vault_authority_pda();
-    let onyc_vault_ata = get_associated_token_address(&vault_authority_pda, onyc_mint);
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(*onyc_mint, false),
-            AccountMeta::new_readonly(state_pda, false),
-            AccountMeta::new_readonly(vault_authority_pda, false),
-            AccountMeta::new_readonly(onyc_vault_ata, false),
-            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
-        ],
-        data: ix_discriminator("get_circulating_supply").to_vec(),
-    }
-}
-
-pub fn build_get_tvl_ix_with_token_program(
-    _boss: &Pubkey,
-    token_in_mint: &Pubkey,
-    token_out_mint: &Pubkey,
-    token_out_program: &Pubkey,
-) -> Instruction {
-    let (offer_pda, _) = find_offer_pda(token_in_mint, token_out_mint);
-    let (vault_authority_pda, _) = find_offer_vault_authority_pda();
-    let vault_token_out_ata = derive_ata(&vault_authority_pda, token_out_mint, token_out_program);
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(offer_pda, false),
-            AccountMeta::new_readonly(*token_in_mint, false),
-            AccountMeta::new_readonly(*token_out_mint, false),
-            AccountMeta::new_readonly(vault_authority_pda, false),
-            AccountMeta::new_readonly(vault_token_out_ata, false),
-            AccountMeta::new_readonly(*token_out_program, false),
-        ],
-        data: ix_discriminator("get_tvl").to_vec(),
-    }
-}
-
-pub fn build_get_circulating_supply_ix_with_token_program(
-    _boss: &Pubkey,
-    onyc_mint: &Pubkey,
-    token_program: &Pubkey,
-) -> Instruction {
-    let (state_pda, _) = find_state_pda();
-    let (vault_authority_pda, _) = find_offer_vault_authority_pda();
-    let onyc_vault_ata = derive_ata(&vault_authority_pda, onyc_mint, token_program);
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(*onyc_mint, false),
-            AccountMeta::new_readonly(state_pda, false),
-            AccountMeta::new_readonly(vault_authority_pda, false),
-            AccountMeta::new_readonly(onyc_vault_ata, false),
-            AccountMeta::new_readonly(*token_program, false),
-        ],
-        data: ix_discriminator("get_circulating_supply").to_vec(),
-    }
-}
-
 pub fn build_refresh_market_stats_ix(
     signer: &Pubkey,
     token_in_mint: &Pubkey,
@@ -643,37 +538,6 @@ pub fn build_refresh_market_stats_ix(
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
         ],
         data: ix_discriminator("refresh_market_stats").to_vec(),
-    }
-}
-
-pub fn build_get_tvl_v2_ix(token_in_mint: &Pubkey, token_out_mint: &Pubkey) -> Instruction {
-    let (offer_pda, _) = find_offer_pda(token_in_mint, token_out_mint);
-    let (state_pda, _) = find_state_pda();
-    let (excluded_balance_pda, _) = find_circulating_supply_excluded_balance_pda();
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(offer_pda, false),
-            AccountMeta::new_readonly(*token_in_mint, false),
-            AccountMeta::new_readonly(*token_out_mint, false),
-            AccountMeta::new_readonly(state_pda, false),
-            AccountMeta::new_readonly(excluded_balance_pda, false),
-        ],
-        data: ix_discriminator("get_tvl_v2").to_vec(),
-    }
-}
-
-pub fn build_get_circulating_supply_v2_ix(onyc_mint: &Pubkey) -> Instruction {
-    let (state_pda, _) = find_state_pda();
-    let (excluded_balance_pda, _) = find_circulating_supply_excluded_balance_pda();
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new_readonly(*onyc_mint, false),
-            AccountMeta::new_readonly(state_pda, false),
-            AccountMeta::new_readonly(excluded_balance_pda, false),
-        ],
-        data: ix_discriminator("get_circulating_supply_v2").to_vec(),
     }
 }
 
@@ -709,6 +573,7 @@ pub fn build_update_circulating_supply_excluded_balance_ix(
     let (state_pda, _) = find_state_pda();
     let (excluded_accounts_pda, _) = find_circulating_supply_excluded_accounts_pda();
     let (excluded_balance_pda, _) = find_circulating_supply_excluded_balance_pda();
+    let supply_exclusions_pda = supply_exclusions_address(&PROGRAM_ID, onyc_mint);
     let mut accounts = vec![
         AccountMeta::new_readonly(state_pda, false),
         AccountMeta::new_readonly(*onyc_mint, false),
@@ -717,6 +582,7 @@ pub fn build_update_circulating_supply_excluded_balance_ix(
         AccountMeta::new_readonly(*token_program, false),
         AccountMeta::new(*signer, true),
         AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+        AccountMeta::new_readonly(supply_exclusions_pda, false),
     ];
     accounts.extend(
         token_accounts

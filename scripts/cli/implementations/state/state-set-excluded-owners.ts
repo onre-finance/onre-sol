@@ -15,7 +15,7 @@ export async function executeStateSetExcludedOwners(opts: GlobalOptions & Record
                 });
             },
             title: "Set Circulating Supply Excluded Owners Transaction",
-            description: "Configures owner accounts excluded from circulating supply",
+            description: "Replaces the legacy excluded owners list. Once per-mint exclusions are configured, this list is only used for rollback.",
             showParamSummary: {
                 title: "Setting excluded owners:",
                 params: {

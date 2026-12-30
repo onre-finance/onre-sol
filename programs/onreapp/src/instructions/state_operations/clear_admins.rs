@@ -57,10 +57,7 @@ pub struct ClearAdmins<'info> {
 pub fn clear_admins(ctx: Context<ClearAdmins>) -> Result<()> {
     let state = &mut ctx.accounts.state;
 
-    // Clear all admins
-    for i in 0..MAX_ADMINS {
-        state.admins[i] = Pubkey::default();
-    }
+    state.admins = [Pubkey::default(); MAX_ADMINS];
 
     emit!(AdminsClearedEvent {
         boss: ctx.accounts.boss.key(),

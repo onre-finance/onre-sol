@@ -46,36 +46,22 @@ pub struct RemoveApprover<'info> {
 /// - Removed approver can no longer provide valid approval signatures
 /// - Affects all future offer operations requiring approval
 pub fn remove_approver(ctx: Context<RemoveApprover>, approver: Pubkey) -> Result<()> {
-    let state = &mut ctx.accounts.state;
+    let state: &mut State = &mut ctx.accounts.state;
 
     if approver == Pubkey::default() {
         return Err(error!(crate::OnreError::InvalidApprover));
     }
 
-    // Check if the approver matches approver1
-    if state.approver1 == approver {
-        state.approver1 = Pubkey::default();
+    let slot = [&mut state.approver1, &mut state.approver2]
+        .into_iter()
+        .find(|slot| **slot == approver)
+        .ok_or_else(|| error!(crate::OnreError::NotAnApprover))?;
+    *slot = Pubkey::default();
 
-        emit!(ApproverRemovedEvent {
-            approver,
-            boss: ctx.accounts.boss.key(),
-        });
+    emit!(ApproverRemovedEvent {
+        approver,
+        boss: ctx.accounts.boss.key(),
+    });
 
-        return Ok(());
-    }
-
-    // Check if the approver matches approver2
-    if state.approver2 == approver {
-        state.approver2 = Pubkey::default();
-
-        emit!(ApproverRemovedEvent {
-            approver,
-            boss: ctx.accounts.boss.key(),
-        });
-
-        return Ok(());
-    }
-
-    // The provided address is not an approver
-    Err(error!(crate::OnreError::NotAnApprover))
+    Ok(())
 }

@@ -147,7 +147,7 @@ export function registerStateCommands(program: Command): void {
     // state set-excluded-owners
     program
         .command("set-excluded-owners")
-        .description("Replace circulating supply excluded owners (requires the Vec-input program upgrade)")
+        .description("Replace legacy excluded owners (requires the Vec-input program upgrade). Used for rollback after ONyc per-mint exclusions are set.")
         .option("--owners <addresses>", "Comma-separated owner public keys, maximum 20; unused stored slots are cleared")
         .action(async (options, cmd) => {
             const opts = { ...options, ...cmd.optsWithGlobals() } as GlobalOptions & Record<string, any>;
@@ -157,7 +157,7 @@ export function registerStateCommands(program: Command): void {
     // state update-excluded-balance
     program
         .command("update-excluded-balance")
-        .description("Recompute circulating supply excluded balance")
+        .description("Recompute excluded ONyc balance from the per-mint list if set, otherwise from legacy owners (requires the programV6 upgrade)")
         .option("--onyc-mint <address>", "ONyc mint public key")
         .action(async (options, cmd) => {
             const opts = { ...options, ...cmd.optsWithGlobals() } as GlobalOptions & Record<string, any>;

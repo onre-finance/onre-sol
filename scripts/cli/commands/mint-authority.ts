@@ -9,7 +9,7 @@ export function registerMintAuthorityCommands(program: Command): void {
     // mint-authority mint-to
     program
         .command("mint-to")
-        .description("Mint tokens directly to the boss's account")
+        .description("Mint ONyc to the boss and refresh supply exclusions and market stats")
         .option("-m, --mint <address>", "Mint address")
         .option("-a, --amount <number>", "Amount to mint")
         .action(async (options, cmd) => {

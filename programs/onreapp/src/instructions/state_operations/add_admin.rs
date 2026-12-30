@@ -1,4 +1,4 @@
-use crate::constants::{seeds, MAX_ADMINS};
+use crate::constants::seeds;
 use crate::state::State;
 use anchor_lang::prelude::*;
 
@@ -66,20 +66,17 @@ pub fn add_admin(ctx: Context<AddAdmin>, new_admin: Pubkey) -> Result<()> {
         crate::OnreError::AdminAlreadyExists
     );
 
-    // Find first empty slot
-    for i in 0..MAX_ADMINS {
-        if state.admins[i] == Pubkey::default() {
-            state.admins[i] = new_admin;
+    let slot = state
+        .admins
+        .iter_mut()
+        .find(|admin| **admin == Pubkey::default())
+        .ok_or(crate::OnreError::MaxAdminsReached)?;
+    *slot = new_admin;
 
-            emit!(AdminAddedEvent {
-                admin: new_admin,
-                boss: ctx.accounts.boss.key(),
-            });
+    emit!(AdminAddedEvent {
+        admin: new_admin,
+        boss: ctx.accounts.boss.key(),
+    });
 
-            return Ok(());
-        }
-    }
-
-    // If we get here, all slots are full
-    Err(crate::OnreError::MaxAdminsReached.into())
+    Ok(())
 }
