@@ -61,7 +61,7 @@ Fund the vault before transition step 3. It pays about 0.065 SOL in rent for the
     - `m = 1`;
     - signers: the program's `["mint_authority"]` PDA and the CCIP BurnMint pool's signer PDA, and nothing else.
 
-    The signer set cannot change later. With `m = 1`, every signer can mint without the program's caps and can move mint authority away with SPL `set_authority`; after that the program cannot mint and the step 28 rollback fails. Add only these two program addresses, never a wallet. onreapp moves mint authority only when the boss signs. The CCIP pool moves it when its upgrade authority signs, even without an upgrade, so that authority must be the Squads vault that holds onreapp's upgrade authority before step 27. Creating the multisig changes nothing: the PDA stays mint authority, and the program ignores the multisig while minting is direct.
+    The signer set cannot change later. With `m = 1`, every signer can mint without the program's caps and can move mint authority away with SPL `set_authority`; after that the program cannot mint and the step 28 rollback fails. Add only these two program addresses, never a wallet. onreapp moves mint authority only when the boss signs. The CCIP pool moves it when its upgrade authority signs, even without an upgrade, and its `owner` can add a source pool of its own and mint through it. Before step 27 the pool's upgrade authority, `owner` and `rate_limit_admin` must therefore all be the Squads vault that holds onreapp's upgrade authority. Creating the multisig changes nothing: the PDA stays mint authority, and the program ignores the multisig while minting is direct.
 
 ## C. Run both side by side (partners move at their own pace)
 
@@ -124,7 +124,11 @@ Not before step 19: legacy instructions only mint directly, so with a multisig t
 
 26. Prepare. None of this changes who can mint:
     1. Use the step 9 multisig.
-    2. Set up the CCIP token pool for ONyc on the Chainlink side. After its first deployment, transfer the pool's [upgrade authority](../ccip/README.md#upgrade-authority) to the Squads vault that holds onreapp's, and verify it before step 27.
+    2. Set up the CCIP token pool for ONyc on the Chainlink side. Follow the pool's [custody rules](../ccip/README.md#custody):
+        - Order: deploy the pool, transfer its upgrade authority to the Squads vault that holds onreapp's, then run `init_global_config` and `initialize` as transactions of that vault. The vault is then the pool's `owner` and `rate_limit_admin` from the start, and pays the rent.
+        - After the transfer, `solana program dump` the pool and compare its sha256 with the release build.
+        - Before step 27, verify the upgrade authority, `owner`, empty `proposed_owner`, `rate_limit_admin`, `router` and `rmn_remote`.
+        - Open point: on mainnet the boss and the upgrade authority are vaults of different multisigs. The pool's `set_router` and `set_rmn` need one signer that is both upgrade authority and `owner`, and the upgrade multisig's 6-hour time lock then also applies to pool initialization.
     3. Check that every client already passes the multisig (step 12). Saved `mint_to` Squads transactions must pass it too.
     4. Set the pool signer with `set_managed_token_bridge_settler` and register the pool lookup table with the accounts needed for bridge settlement.
 27. Make the switch in **one** Squads transaction, in this order:

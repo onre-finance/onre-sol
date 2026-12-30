@@ -4,9 +4,9 @@ Chainlink's Solana `burnmint-token-pool`, forked from
 [smartcontractkit/chainlink-ccip-solana](https://github.com/smartcontractkit/chainlink-ccip-solana)
 at `0d006df653df8e42b432fca13e93c33409ed6a5d` (tag `contracts/v2.1.1`,
 `contracts/programs/burnmint-token-pool`).
-The only change is that it settles the mint's onreapp per-mint BUFFER right before every
-mint and burn, the same way the EVM `ManagedToken` notifies its BUFFER controller before each `mint`
-and `burn`. The EVM side needs no custom pool: a standard Chainlink BurnMint pool with
+Apart from its [program ID](#program-id), the only change is that it settles the mint's
+onreapp per-mint BUFFER right before every mint and burn, the same way the EVM
+`ManagedToken` notifies its BUFFER controller before each `mint` and `burn`. The EVM side needs no custom pool: a standard Chainlink BurnMint pool with
 mint and burn roles on `ManagedToken` already triggers the controller.
 
 This is a separate Cargo workspace on upstream's Anchor 1.1 / Solana 3. That keeps the
@@ -76,11 +76,14 @@ Built for sBPFv3, as upstream builds (`contracts/scripts/verify_build.sh`):
 ```bash
 cd ccip
 cargo test -p burnmint-token-pool --lib                    # upstream's tests and onre.rs
+cargo test -p burnmint-token-pool --lib --features onre-devnet-test
 cargo build-sbf --manifest-path programs/burnmint-token-pool/Cargo.toml \
   --arch v3 --tools-version v1.57 --sbf-out-dir target/deploy-devnet-test \
   --features onre-devnet-test -- --locked                  # or onre-devnet-dev; none = prod
 ```
 
+Run the tests with the feature too: without it, the program ID test covers only the
+placeholder.
 Build the default variant into `target/deploy`, where the local integration test reads it.
 
 - Upstream builds releases with `solana-verify` on the Solana 4.3.0 image. The local
@@ -119,22 +122,62 @@ Keep program keypairs outside the repository. `cargo build-sbf` generates a rand
 `burnmint_token_pool-keypair.json` in its output directory. Do not deploy with it: pass the
 real keypair as `--program-id`.
 
-## Upgrade authority
+Never run `anchor keys sync` in `ccip/`. It ignores `cfg` and rewrites the first
+`declare_id!`, the devnet-test one, with the random keypair's address from `target/deploy`.
+It also rewrites `Anchor.toml`.
 
-The pool's upgrade authority must be the Squads vault that holds onreapp's upgrade
-authority (devnet: `97RmNBHhvSKa6px49mD66DeBrjc691yDVzXDkvANah85`). Transfer it after the
-first deployment and before the pool signer gets any mint power, that is before mint
-authority moves to the multisig.
+## Custody
 
-The upgrade authority is equivalent to ONyc's mint authority. Even without an upgrade, it
-can call `transfer_mint_authority_to_multisig` and `transfer_mint_authority_to_pda_signer`,
-which move mint authority with the pool signer's signature.
+Before the pool signer gets any mint power, that is before mint authority moves to the
+multisig, the pool's upgrade authority, `owner` and `rate_limit_admin` must all be the
+Squads vault that holds onreapp's upgrade authority (devnet:
+`97RmNBHhvSKa6px49mD66DeBrjc691yDVzXDkvANah85`).
+
+- **Upgrade authority.** It is equivalent to ONyc's mint authority. Even without an upgrade,
+  it can call `transfer_mint_authority_to_multisig` and
+  `transfer_mint_authority_to_pda_signer`, which move mint authority with the pool signer's
+  signature.
+- **`owner`.** It alone can add source pools with `append_remote_pool_addresses` or
+  `edit_chain_remote_config`, and it can change the rate limits. The pool mints for a CCIP
+  message whose source pool is in that list, so an owner key can add a source pool of its
+  own and mint ONyc.
+- **`rate_limit_admin`.** It can change the rate limits that cap bridge mints.
+
+`initialize` makes its signer both `owner` and `rate_limit_admin`. `accept_ownership` moves
+only `owner`; the owner must move `rate_limit_admin` with `set_rate_limit_admin`. `set_router`
+and `set_rmn` need one signer that is both `owner` and upgrade authority.
+
+Use this order, instead of initializing with a hot key and transferring ownership afterwards:
+
+1. Deploy the pool.
+2. Move the upgrade authority to the vault. The vault is a PDA and cannot sign this
+   transaction, so the CLI needs the last flag. Check the address first.
+
+   ```bash
+   solana program set-upgrade-authority "$POOL_ID" --new-upgrade-authority "$SQUADS_VAULT" \
+     --skip-new-upgrade-authority-signer-check
+   ```
+
+3. Verify the binary again: `solana program dump "$POOL_ID" pool.so`, then compare its sha256
+   with the release build. ID and `type_version` checks made while a hot key could still
+   upgrade the pool are not enough. If the program account is larger than the build, the dump
+   ends in zero padding, which must be removed before hashing.
+4. Run `init_global_config` and `initialize` as Squads vault transactions. The vault is then
+   `owner` and `rate_limit_admin` from the start. It pays the rent, so fund it first.
+5. Right before the mint-authority handoff, verify the upgrade authority with
+   `solana program show`, and the pool state: `owner`, empty `proposed_owner`,
+   `rate_limit_admin`, `router` and `rmn_remote`. Simulating `observe_state` returns them.
+
+**Open point for mainnet.** onreapp's boss and its upgrade authority are vaults of two
+different multisigs there. `set_router` and `set_rmn` need one signer holding both pool roles,
+so splitting the roles between the two vaults disables them. The upgrade multisig has a 6-hour
+time lock, which then also applies to pool initialization. How to handle this is not decided.
 
 ## On-chain setup
 
 ### onreapp (boss)
 
-Before step 3, the pool's [upgrade authority](#upgrade-authority) is the Squads vault.
+Before step 3, complete [Custody](#custody), including its verification.
 
 1. The managed mint has an initialized per-mint BUFFER.
 2. `set_managed_token_bridge_settler(pool_signer)`, where
