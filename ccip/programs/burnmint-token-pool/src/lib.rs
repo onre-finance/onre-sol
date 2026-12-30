@@ -8,6 +8,15 @@ use base_token_pool::observe::{
 use base_token_pool::{rate_limiter::*, state::*, v1::*, v2::*};
 use ccip_common::{resolution::*, state::PoolChainConfigOverrideType};
 
+// OnRe: the program ID follows the deployment features in `onre.rs`.
+#[cfg(feature = "onre-devnet-test")]
+declare_id!("GKMgcFEez9Lh4PDmHheMqGQavFyYqCpvfJDahdoo8q9Z");
+// PLACEHOLDER for mainnet (no feature) and `onre-devnet-dev`: this is Chainlink's own
+// pool, which OnRe cannot deploy or upgrade. Set OnRe's ID here before deploying either
+// variant, and before creating the mint multisig: its signers cannot change, and one of
+// them is the pool signer PDA derived from this ID. The local integration test loads the
+// default build at this address.
+#[cfg(not(feature = "onre-devnet-test"))]
 declare_id!("41FGToCmdaWa1dgZLKFAjvmx6e6AjVTX7SVRibvsMGVB");
 
 mod error;

@@ -10,6 +10,10 @@ resolution = true
 [programs.localnet]
 burnmint_token_pool = "41FGToCmdaWa1dgZLKFAjvmx6e6AjVTX7SVRibvsMGVB"
 
+# The `onre-devnet-test` build.
+[programs.devnet]
+burnmint_token_pool = "GKMgcFEez9Lh4PDmHheMqGQavFyYqCpvfJDahdoo8q9Z"
+
 [provider]
 cluster = "localnet"
 wallet = "~/.config/solana/id.json"

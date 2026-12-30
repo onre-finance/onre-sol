@@ -152,6 +152,18 @@ fn settlement_run<'a, 'info>(
 mod tests {
     use super::*;
 
+    /// The pool signer PDA, an immutable signer of the mint multisig, derives from this ID.
+    #[test]
+    fn the_program_id_matches_the_deployment_feature() {
+        let expected = if cfg!(feature = "onre-devnet-test") {
+            "GKMgcFEez9Lh4PDmHheMqGQavFyYqCpvfJDahdoo8q9Z"
+        } else {
+            // Chainlink's pool, a placeholder until OnRe's other IDs are set.
+            "41FGToCmdaWa1dgZLKFAjvmx6e6AjVTX7SVRibvsMGVB"
+        };
+        assert_eq!(crate::ID.to_string(), expected);
+    }
+
     #[test]
     fn discriminator_matches_the_onreapp_instruction() {
         use sha2::{Digest, Sha256};
