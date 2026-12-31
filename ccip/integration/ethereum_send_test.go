@@ -84,6 +84,9 @@ func connectEthereum(t *testing.T, rpcURL string, mint, poolConfig solana.Public
 func (l *ethereumLane) send(receiver solana.PublicKey) (encoded []byte, messageID [32]byte) {
 	l.t.Helper()
 	l.fundSender()
+	var err error
+	l.config, err = l.onRamp.GetDestChainConfig(l.callOpts(), solanaSelector)
+	require.NoError(l.t, err)
 
 	destBlob := encodeSVMExecutorArgsV1()
 	message := l.message(encodeGenericExtraArgsV3(destBlob, receiver))
@@ -218,13 +221,16 @@ func (l *ethereumLane) connectPool() {
 	require.Equal(l.t, [][]byte{l.solanaPool[:]}, remotePools)
 }
 
-// fundSender mints the transfer amount through a mint role that lasts one transaction.
+// fundSender approves the transfer amount. It mints the amount first, through a mint role that
+// lasts one transaction, unless a previous round trip returned it.
 func (l *ethereumLane) fundSender() {
 	l.t.Helper()
 	token := ethONyc
-	l.tx(ethAdmin, &token, evmCalldata("grantMintRole(address)", l.sender.Bytes()), nil)
-	l.tx(l.sender, &token, evmCalldata("mint(address,uint256)", l.sender.Bytes(), l.amount.Bytes()), nil)
-	l.tx(ethAdmin, &token, evmCalldata("revokeMintRole(address)", l.sender.Bytes()), nil)
+	if l.balance(l.sender).Sign() == 0 {
+		l.tx(ethAdmin, &token, evmCalldata("grantMintRole(address)", l.sender.Bytes()), nil)
+		l.tx(l.sender, &token, evmCalldata("mint(address,uint256)", l.sender.Bytes(), l.amount.Bytes()), nil)
+		l.tx(ethAdmin, &token, evmCalldata("revokeMintRole(address)", l.sender.Bytes()), nil)
+	}
 	l.tx(l.sender, &token, evmCalldata("approve(address,uint256)", ethRouter.Bytes(), l.amount.Bytes()), nil)
 }
 

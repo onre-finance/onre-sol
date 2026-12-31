@@ -21,7 +21,8 @@ import (
 
 // TestOnReMainnetRoundTrip starts from the programs and accounts deployed on mainnet, upgrades
 // onreapp, takes ONyc through the transition checklist, then bridges 1 ONyc from Ethereum to
-// Solana and back. The step numbers are those of docs/MODULAR_TRANSITION_CHECKLIST.md.
+// Solana and back on CCIP pool interface 1, on interface 2 and back on interface 1. The step
+// numbers are those of docs/MODULAR_TRANSITION_CHECKLIST.md.
 func TestOnReMainnetRoundTrip(t *testing.T) {
 	ethereumURL := startEthereumFork(t)
 	prepareMainnetFork(t)
@@ -43,10 +44,16 @@ func TestOnReMainnetRoundTrip(t *testing.T) {
 	transition.assertStartingState()         // Part of step 25; each transfer checks the NAV.
 	transition.enableBufferAccrual()         // The settings instruction of step 22.
 
-	bridgeRoundTrip(t, transition.onreFork, lane, ethereumURL)
+	transition.trustInboundVerifier()
+	bridgeRoundTrip(t, transition.onreFork, lane, ethereumURL, 1)
+	transition.moveToInterfaceV2()
+	bridgeRoundTrip(t, transition.onreFork, lane, ethereumURL, 2)
+	transition.returnToInterfaceV1()
+	bridgeRoundTrip(t, transition.onreFork, lane, ethereumURL, 3)
 }
 
-func bridgeRoundTrip(t *testing.T, fork *onreFork, lane *ethereumLane, ethereumURL string) {
+// bridgeRoundTrip expects the Solana Router to give its message the sequence number.
+func bridgeRoundTrip(t *testing.T, fork *onreFork, lane *ethereumLane, ethereumURL string, sequence protocol.SequenceNumber) {
 	t.Helper()
 	encoded, messageID := lane.send(testutils.User.PublicKey())
 	message := decodeEthereumMessage(t, encoded, messageID, fork.pool)
@@ -55,19 +62,21 @@ func bridgeRoundTrip(t *testing.T, fork *onreFork, lane *ethereumLane, ethereumU
 	remoteToken := trimEVMAddress(t, message.TokenTransfer.SourceTokenAddress)
 	remoteUser := trimEVMAddress(t, message.Sender)
 
-	fork.trustInboundVerifier()
 	require.Zero(t, fork.snapshot().UserBalance)
 	result := fork.receive(encoded)
 	require.Equal(t, uint64(onreBridgeAmount), fork.snapshot().UserBalance)
 	assertSolanaExecuted(t, result, message, messageID)
-	t.Logf("Ethereum to Solana message ID 0x%x", messageID)
+	t.Logf("Ethereum to Solana message ID 0x%x execution gas limit %d", messageID, message.ExecutionGasLimit)
 
+	if fork.poolInterface == onrePoolInterfaceV2 {
+		fork.simulateLegacySend(remoteUser)
+	}
 	decoded, returned, returnID := fork.send(remoteUser, remoteToken)
 	require.Zero(t, fork.snapshot().UserBalance)
-	require.Equal(t, protocol.SequenceNumber(1), decoded.SequenceNumber)
+	require.Equal(t, sequence, decoded.SequenceNumber)
 	require.Equal(t, config.CcipRouterProgram.Bytes(), []byte(decoded.OnRampAddress))
 	require.Equal(t, ethOffRamp.Bytes(), []byte(decoded.OffRampAddress))
-	t.Logf("Solana to Ethereum message ID 0x%x", returnID)
+	t.Logf("Solana to Ethereum message ID 0x%x execution gas limit %d", returnID, decoded.ExecutionGasLimit)
 	receiveOnEthereum(t, ethereumURL, encoded, returned, returnID)
 }
 

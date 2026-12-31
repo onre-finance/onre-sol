@@ -1,7 +1,9 @@
 package contracts
 
 import (
+	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math/big"
 	"slices"
 	"testing"
@@ -25,6 +27,7 @@ import (
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/tests/testutils/eth"
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/ccip"
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/common"
+	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/state"
 	"github.com/smartcontractkit/chainlink-ccip-solana/contracts/utils/tokens"
 )
 
@@ -35,11 +38,13 @@ const (
 	// the last accrual.
 	onreClockTimeout = 15 * time.Second
 	onreClockPoll    = 200 * time.Millisecond
-	// Covers the settlement, the BUFFER mints and the ramp. Successful runs use 320,000 to 410,000.
+	// Covers the settlement, the BUFFER mints and the ramp. Successful runs use 320,000 to 470,000.
 	onreBridgeComputeUnits = 600_000
-	// Interface 1 makes CCIP forward the pool lookup table's extra entries, which the
-	// settlement needs (see "Pool interface: v1 only" in ccip/README.md).
-	onrePoolInterfaceV1 = 1
+	// On interface 1 CCIP forwards the pool lookup table's extra entries, which the settlement
+	// needs. On interface 2 it forwards what the pool's own resolver returns (see "Pool
+	// interface" in ccip/README.md).
+	onrePoolInterfaceV1 = uint8(1)
+	onrePoolInterfaceV2 = uint8(2)
 	// One signature satisfies the local committee verifier.
 	onreVerifierThreshold = 1
 	// Version of protocol.TokenTransfer inside a CCIP v2 message.
@@ -58,6 +63,7 @@ type onreFork struct {
 	pool                           tokens.TokenPool
 	mintMultisig, userTokenAccount solana.PublicKey
 	extras                         solana.AccountMetaSlice // The pool's settlement accounts.
+	poolInterface                  uint8                   // As registered in the Router.
 }
 
 func newOnreBridgeEnv(t *testing.T) *testutils.TestEnv {
@@ -133,14 +139,7 @@ func (f *onreFork) registerPoolInRouter() {
 	setPool, err := ccip_router.NewSetPoolInstruction(pool.WritableIndexes, config.RouterConfigPDA,
 		pool.AdminRegistryPDA, pool.Mint, pool.PoolLookupTable, boss)
 	require.NoError(f.t, err)
-	setInterface, err := ccip_router.NewSetPoolInterfaceImplementationInstruction(
-		ccip_router.SetPoolInterfaceImplementationParams{
-			Mint:              pool.Mint,
-			InterfaceVersion:  onrePoolInterfaceV1,
-			AccountResolution: ccip_router.ResolutionType_NoResolution,
-		}, config.RouterConfigPDA, pool.AdminRegistryPDA, boss,
-		config.RouterEventAuthorityPDA, config.CcipRouterProgram)
-	require.NoError(f.t, err)
+	setInterface := f.setPoolInterface(onrePoolInterfaceV1, ccip_router.ResolutionType_NoResolution)
 	testutils.SendAndConfirm(f.ctx, f.t, f.client, []solana.Instruction{propose}, registryAdmin, config.DefaultCommitment)
 	forkProposal(f.t, f.env, forkBossSquad, "register CCIP pool", []solana.Instruction{accept, setPool, setInterface})
 
@@ -152,6 +151,64 @@ func (f *onreFork) registerPoolInRouter() {
 	require.Equal(f.t, pool.PoolLookupTable, registry.LookupTable)
 	require.EqualValues(f.t, onrePoolInterfaceV1, registry.InterfaceVersion)
 	require.False(f.t, registry.AccountResolutionEnabled)
+	f.poolInterface = registry.InterfaceVersion
+}
+
+func (f *onreFork) setPoolInterface(version uint8, resolution ccip_router.ResolutionType) solana.Instruction {
+	f.t.Helper()
+	instruction, err := ccip_router.NewSetPoolInterfaceImplementationInstruction(
+		ccip_router.SetPoolInterfaceImplementationParams{
+			Mint: f.pool.Mint, InterfaceVersion: version, AccountResolution: resolution,
+		}, config.RouterConfigPDA, f.pool.AdminRegistryPDA, f.Boss,
+		config.RouterEventAuthorityPDA, config.CcipRouterProgram)
+	require.NoError(f.t, err)
+	return instruction
+}
+
+// moveToInterfaceV2 has the boss change the registered interface of a pool that already bridges
+// on interface 1, after adding what interface 2 needs. The lane gets no v2 chain config, so
+// upstream's defaults apply.
+func (f *onreFork) moveToInterfaceV2() {
+	f.t.Helper()
+	pool, admin := &f.pool, testutils.Admin
+	// Without these an inbound transfer exceeds the transaction size limit. They get no writable
+	// bit: the v2 resolvers set it. The lane's v1 chain config must stay out: CCIP 1.6 rejects an
+	// entry that a transfer writes to when its bit is not set.
+	entries := pool.ToTokenPoolEntries()
+	added := []solana.PublicKey{pool.EventAuthority, pool.ChainConfigV2[config.EvmChainSelector], pool.ChainOverride[config.EvmChainSelector]}
+	pool.AdditionalAccounts = append(pool.AdditionalAccounts, added...)
+	require.NoError(f.t, common.ExtendLookupTable(f.ctx, f.client, pool.PoolLookupTable, admin, added))
+	require.NoError(f.t, common.AwaitSlotChange(f.ctx, f.client))
+	table, err := common.GetAddressLookupTable(f.ctx, f.client, pool.PoolLookupTable)
+	require.NoError(f.t, err)
+	require.Equal(f.t, slices.Concat(entries, added), table)
+
+	// On interface 2 the Router pays the pool's share of the fee to the pool's fee vault.
+	feeVault, _, err := state.FindFeeVaultPDA(pool.PoolProgram, pool.Mint[:])
+	require.NoError(f.t, err)
+	createFeeVault, _, err := tokens.CreateAssociatedTokenAccount(f.env.WSOL.Program, f.env.WSOL.Mint, feeVault, admin.PublicKey())
+	require.NoError(f.t, err)
+	testutils.SendAndConfirm(f.ctx, f.t, f.client, []solana.Instruction{createFeeVault}, admin, config.DefaultCommitment)
+
+	f.changePoolInterface(onrePoolInterfaceV2, ccip_router.ResolutionType_WithoutExtendedLookupTable)
+}
+
+// returnToInterfaceV1 keeps the lookup table entries that interface 2 needed.
+func (f *onreFork) returnToInterfaceV1() {
+	f.t.Helper()
+	f.changePoolInterface(onrePoolInterfaceV1, ccip_router.ResolutionType_NoResolution)
+}
+
+func (f *onreFork) changePoolInterface(version uint8, resolution ccip_router.ResolutionType) {
+	f.t.Helper()
+	forkProposal(f.t, f.env, forkBossSquad, fmt.Sprintf("move the CCIP pool to interface %d", version),
+		[]solana.Instruction{f.setPoolInterface(version, resolution)})
+	var registry ccip_router.TokenAdminRegistry
+	f.readAccount(f.pool.AdminRegistryPDA, &registry)
+	require.Equal(f.t, f.pool.PoolLookupTable, registry.LookupTable)
+	require.Equal(f.t, version, registry.InterfaceVersion)
+	require.Equal(f.t, resolution != ccip_router.ResolutionType_NoResolution, registry.AccountResolutionEnabled)
+	f.poolInterface = registry.InterfaceVersion
 }
 
 // trustInboundVerifier adds the test signers to the inbound side of the verifier lane. Build()
@@ -172,14 +229,16 @@ func (f *onreFork) trustInboundVerifier() {
 // the given ones. before is the state the transfer starts from.
 func (f *onreFork) submit(before onreSnapshot, resolved ccip.ResolveAccountsResult, instructions ...solana.Instruction) *rpc.GetTransactionResult {
 	f.t.Helper()
-	// The registry and the two upstream resolvers must provide the settlement accounts.
+	// CCIP's own account resolution must provide the settlement accounts, once.
 	require.Contains(f.t, resolved.LookupTables, f.pool.PoolLookupTable)
-	lookupTables := make(map[solana.PublicKey]solana.PublicKeySlice, len(resolved.LookupTables))
-	for _, address := range resolved.LookupTables {
-		entries, err := common.GetAddressLookupTable(f.ctx, f.client, address)
-		require.NoError(f.t, err)
-		lookupTables[address] = entries
-	}
+	accounts := resolved.Ix.Accounts()
+	isProgram := func(meta *solana.AccountMeta) bool { return meta.PublicKey == onreProgramID }
+	run := slices.IndexFunc(accounts, isProgram)
+	require.NotEqual(f.t, -1, run)
+	require.GreaterOrEqual(f.t, len(accounts), run+len(f.extras))
+	require.Equal(f.t, []*solana.AccountMeta(f.extras), accounts[run:run+len(f.extras)])
+	require.False(f.t, slices.ContainsFunc(accounts[run+len(f.extras):], isProgram))
+	lookupTables := f.readLookupTables(resolved.LookupTables)
 	require.Eventually(f.t, func() bool {
 		now, err := onreClock(f.ctx, f.client)
 		return err == nil && now > before.LastAccrualTimestamp
@@ -189,34 +248,80 @@ func (f *onreFork) submit(before onreSnapshot, resolved ccip.ResolveAccountsResu
 	return testutils.SendAndConfirmWithLookupTables(f.ctx, f.t, f.client, instructions, testutils.User, config.DefaultCommitment, lookupTables, common.AddComputeUnitLimit(onreBridgeComputeUnits))
 }
 
+func (f *onreFork) readLookupTables(addresses []solana.PublicKey) map[solana.PublicKey]solana.PublicKeySlice {
+	f.t.Helper()
+	tables := make(map[solana.PublicKey]solana.PublicKeySlice, len(addresses))
+	for _, address := range addresses {
+		entries, err := common.GetAddressLookupTable(f.ctx, f.client, address)
+		require.NoError(f.t, err)
+		tables[address] = entries
+	}
+	return tables
+}
+
+// approveBridge lets the Router take the transfer amount from the user.
+func (f *onreFork) approveBridge() solana.Instruction {
+	f.t.Helper()
+	approval, err := tokens.TokenApproveChecked(onreBridgeAmount, onreMintDecimals, f.pool.Program,
+		f.userTokenAccount, f.pool.Mint, config.BillingSignerPDA, testutils.User.PublicKey(), nil)
+	require.NoError(f.t, err)
+	return approval
+}
+
+// simulateLegacySend simulates a CCIP 1.6 send while the pool is registered on interface 2. 1.6
+// always calls the pool's v1 instructions with the lookup table's extra entries.
+func (f *onreFork) simulateLegacySend(receiver []byte) {
+	f.t.Helper()
+	message := f.bridgeMessage(receiver)
+	message.Receiver = evmPad(receiver) // 1.6 takes the ABI-encoded address.
+	accounts, tables, tokenIndexes := testutils.DeriveSendAccounts(f.ctx, f.t, testutils.User, message,
+		config.EvmChainSelector, f.client, config.CcipRouterProgram)
+	require.Contains(f.t, tables, f.pool.PoolLookupTable)
+	send := testutils.BuildCcipSendInstruction(f.t, config.EvmChainSelector, message, tokenIndexes, accounts)
+	result := testutils.SimulateTransactionWithLookupTables(f.ctx, f.t, f.client,
+		[]solana.Instruction{f.approveBridge(), send}, testutils.User.PublicKey(), f.readLookupTables(tables))
+	require.Nil(f.t, result.Value.Err, "%v", result.Value.Logs)
+	assertOnreBridgeLogs(f.t, f.pool, result.Value.Logs, onreBridgeBurn(onrePoolInterfaceV1))
+	f.t.Logf("simulated CCIP 1.6 send on interface 2: compute=%d accounts=%d", *result.Value.UnitsConsumed, len(accounts))
+}
+
+func (f *onreFork) bridgeMessage(receiver []byte) ccip_router.Svm2AnyMessage {
+	return ccip_router.Svm2AnyMessage{
+		FeeToken: f.env.WSOL.Mint,
+		Receiver: receiver,
+		TokenAmounts: []ccip_router.SvmTokenAmount{
+			{Token: f.pool.Mint, Amount: onreBridgeAmount},
+		},
+	}
+}
+
 // send burns the user's ONyc through the Router. It returns the message the Router emitted.
 func (f *onreFork) send(receiver, destToken []byte) (*protocol.Message, []byte, [32]byte) {
 	f.t.Helper()
 	t, pool, user := f.t, f.pool, testutils.User
-	message := ccip_router.Svm2AnyMessage{
-		FeeToken: f.env.WSOL.Mint,
-		Receiver: receiver,
-		TokenAmounts: []ccip_router.SvmTokenAmount{
-			{Token: pool.Mint, Amount: onreBridgeAmount},
-		},
-	}
 	resolved, err := ccip.ResolveCcipSendV2Accounts(f.ctx, f.client, config.CcipRouterProgram,
-		config.EvmChainSelector, message, user.PublicKey(), logger.Test(t))
-	require.NoError(t, err)
-	approval, err := tokens.TokenApproveChecked(onreBridgeAmount, onreMintDecimals, pool.Program,
-		f.userTokenAccount, pool.Mint, config.BillingSignerPDA, user.PublicKey(), nil)
+		config.EvmChainSelector, f.bridgeMessage(receiver), user.PublicKey(), logger.Test(t))
 	require.NoError(t, err)
 
 	before := f.snapshot()
-	result := f.submit(before, resolved, approval)
-	event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Burned)
-	require.NoError(t, err)
-	require.Equal(t, pool.Mint, event.Mint)
-	require.Equal(t, pool.RouterSigner, event.Sender)
-	require.Equal(t, uint64(onreBridgeAmount), event.Amount)
-
+	result := f.submit(before, resolved, f.approveBridge())
 	tx, err := result.Transaction.GetTransaction()
 	require.NoError(t, err)
+	if f.poolInterface == onrePoolInterfaceV1 {
+		event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Burned)
+		require.NoError(t, err)
+		require.Equal(t, base_token_pool.Burned{Sender: pool.RouterSigner, Amount: onreBridgeAmount, Mint: pool.Mint}, *event)
+	} else {
+		event, err := common.ExtractCPIEvent(tx, result.Meta, pool.PoolProgram, base_token_pool.ParseEvent_LockedOrBurned)
+		require.NoError(t, err)
+		require.Equal(t, base_token_pool.LockedOrBurned{
+			Mint: pool.Mint, RemoteChainSelector: config.EvmChainSelector, Sender: pool.RouterSigner, Amount: onreBridgeAmount,
+		}, *event)
+		feeVault, err := tokens.FindFeeVaultATA(f.env.WSOL.Program, f.env.WSOL.Mint, pool.PoolProgram, pool.Mint[:])
+		require.NoError(t, err)
+		require.Positive(t, f.env.GetBalance(feeVault), "the pool's share of the CCIP fee")
+	}
+
 	sent, err := common.ExtractCPIEvent(tx, result.Meta, config.CcipRouterProgram, ccip_router.ParseEvent_CcipMessageSentV2)
 	require.NoError(t, err)
 	require.NotEmpty(t, sent.EncodedMessage)
@@ -224,7 +329,7 @@ func (f *onreFork) send(receiver, destToken []byte) (*protocol.Message, []byte, 
 	require.NoError(t, err)
 	assertOnreSentMessage(t, pool, decoded, receiver, destToken)
 
-	f.assertBridge(result, before, f.snapshot(), onreBridgeBurn())
+	f.assertBridge(result, before, f.snapshot(), onreBridgeBurn(f.poolInterface))
 	require.Zero(t, f.env.GetBalance(pool.PoolTokenAccount))
 	require.Equal(t, eth.Keccak256(sent.EncodedMessage), sent.MessageId[:], "Router event message ID")
 	return decoded, sent.EncodedMessage, sent.MessageId
@@ -266,22 +371,33 @@ func (f *onreFork) receive(encoded []byte) *rpc.GetTransactionResult {
 
 	before := f.snapshot()
 	result := f.submit(before, resolved)
-	event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Minted)
-	require.NoError(t, err)
-	require.Equal(t, pool.Mint, event.Mint)
-	require.Equal(t, pool.PoolSigner, event.Sender)
-	require.Equal(t, user.PublicKey(), event.Recipient)
-	require.Equal(t, uint64(onreBridgeAmount), event.Amount)
+	if f.poolInterface == onrePoolInterfaceV1 {
+		event, err := common.ParseEventFromLogs(result.Meta.LogMessages, base_token_pool.ParseEvent_Minted)
+		require.NoError(t, err)
+		require.Equal(t, base_token_pool.Minted{
+			Sender: pool.PoolSigner, Recipient: user.PublicKey(), Amount: onreBridgeAmount, Mint: pool.Mint,
+		}, *event)
+	} else {
+		tx, err := result.Transaction.GetTransaction()
+		require.NoError(t, err)
+		event, err := common.ExtractCPIEvent(tx, result.Meta, pool.PoolProgram, base_token_pool.ParseEvent_ReleasedOrMinted)
+		require.NoError(t, err)
+		require.Equal(t, base_token_pool.ReleasedOrMinted{
+			Mint: pool.Mint, RemoteChainSelector: ethereumSelector, Sender: pool.PoolSigner,
+			Recipient: user.PublicKey(), UserTokenAccount: f.userTokenAccount, Amount: onreBridgeAmount,
+		}, *event)
+	}
 
-	f.assertBridge(result, before, f.snapshot(), onreBridgeMint())
+	f.assertBridge(result, before, f.snapshot(), onreBridgeMint(f.poolInterface))
 	return result
 }
 
 // onreBridgeSide is what one direction of the bridge looks like on Solana.
 type onreBridgeSide struct {
 	ramp            solana.PublicKey
-	poolInstruction string
-	supplyChange    byte // BridgeSupplyChange variant (instructions/managed_buffer/settle.rs)
+	poolInstruction string // As Anchor logs it.
+	poolMethod      string // As its discriminator is derived.
+	supplyChange    byte   // BridgeSupplyChange variant (instructions/managed_buffer/settle.rs)
 	tokenOpcode     byte
 	userDelta       int64
 }
@@ -291,18 +407,28 @@ const (
 	onreSupplyChangeBurn = byte(1)
 )
 
-func onreBridgeBurn() onreBridgeSide {
-	return onreBridgeSide{
-		ramp: config.CcipRouterProgram, poolInstruction: "LockOrBurnTokens",
+func onreBridgeBurn(poolInterface uint8) onreBridgeSide {
+	side := onreBridgeSide{
+		ramp: config.CcipRouterProgram, poolInstruction: "LockOrBurnTokens", poolMethod: "lock_or_burn_tokens",
 		supplyChange: onreSupplyChangeBurn, tokenOpcode: token.Instruction_Burn, userDelta: -onreBridgeAmount,
 	}
+	return side.onInterface(poolInterface)
 }
 
-func onreBridgeMint() onreBridgeSide {
-	return onreBridgeSide{
-		ramp: config.CcipOfframpProgram, poolInstruction: "ReleaseOrMintTokens",
+func onreBridgeMint(poolInterface uint8) onreBridgeSide {
+	side := onreBridgeSide{
+		ramp: config.CcipOfframpProgram, poolInstruction: "ReleaseOrMintTokens", poolMethod: "release_or_mint_tokens",
 		supplyChange: onreSupplyChangeMint, tokenOpcode: token.Instruction_MintTo, userDelta: onreBridgeAmount,
 	}
+	return side.onInterface(poolInterface)
+}
+
+func (s onreBridgeSide) onInterface(poolInterface uint8) onreBridgeSide {
+	if poolInterface == onrePoolInterfaceV2 {
+		s.poolInstruction += "V2"
+		s.poolMethod += "_v2"
+	}
+	return s
 }
 
 // assertBridge checks that the pool settled BUFFER before it changed the supply, and that
@@ -315,16 +441,36 @@ func (f *onreFork) assertBridge(result *rpc.GetTransactionResult, before, after 
 	tx, err := result.Transaction.GetTransaction()
 	require.NoError(t, err)
 	expected := f.expectedBridgeCPIs(side, after.BufferTokenAccounts, accrual)
-	expected.assert(t, onreRampCPIs(tx, result.Meta, side.ramp))
+	cpis := onreRampCPIs(tx, result.Meta, side.ramp)
+	assertOnrePoolCPI(t, pool.PoolProgram, cpis, side)
+	expected.assert(t, cpis)
 
 	raw, err := tx.MarshalBinary()
 	require.NoError(t, err)
 	lookups := tx.Message.GetAddressTableLookups()
 	require.Contains(t, lookups.GetTableIDs(), pool.PoolLookupTable)
 	require.NotNil(t, result.Meta.ComputeUnitsConsumed)
-	t.Logf("signature=%s compute=%d bytes=%d static accounts=%d lookup tables=%d lookup accounts=%d supply=%d to %d reserve accrual=%d management fee=%d performance fee=%d excluded=%d circulating=%d",
-		tx.Signatures[0], *result.Meta.ComputeUnitsConsumed, len(raw), len(tx.Message.AccountKeys),
+	t.Logf("interface=%d %s signature=%s compute=%d bytes=%d static accounts=%d lookup tables=%d lookup accounts=%d supply=%d to %d reserve accrual=%d management fee=%d performance fee=%d excluded=%d circulating=%d",
+		f.poolInterface, side.poolInstruction, tx.Signatures[0], *result.Meta.ComputeUnitsConsumed, len(raw), len(tx.Message.AccountKeys),
 		len(lookups), lookups.NumLookups(), before.Supply, after.Supply, accrual[0], accrual[1], accrual[2], after.ExcludedSupply, after.MarketStats.CirculatingSupply)
+}
+
+// assertOnrePoolCPI checks that the ramp made one transfer CPI to the pool, on the expected
+// interface. On interface 2 a ramp may also call the pool's getters.
+func assertOnrePoolCPI(t *testing.T, poolProgram solana.PublicKey, cpis []onreCPI, side onreBridgeSide) {
+	t.Helper()
+	var transfers []string
+	for _, cpi := range cpis {
+		if cpi.program != poolProgram || cpi.stackHeight != onreStackPool {
+			continue
+		}
+		for _, method := range []string{"lock_or_burn_tokens", "lock_or_burn_tokens_v2", "release_or_mint_tokens", "release_or_mint_tokens_v2"} {
+			if bytes.HasPrefix(cpi.data, anchorDiscriminator("global:"+method)) {
+				transfers = append(transfers, method)
+			}
+		}
+	}
+	require.Equal(t, []string{side.poolMethod}, transfers)
 }
 
 // assertOnreBridgeLogs checks the order ramp, pool, settlement, token program.
@@ -349,6 +495,7 @@ func assertOnreBridgeLogs(t *testing.T, pool tokens.TokenPool, allLogs []string,
 
 // Stack heights of the CPIs under a ramp: ramp (1), pool (2), then whatever the pool calls.
 const (
+	onreStackPool          = 2
 	onreStackPoolCPI       = 3 // The settlement, and the pool's own mint or burn.
 	onreStackSettlementCPI = 4 // BUFFER mints that onreapp makes while it settles.
 )
