@@ -66,10 +66,18 @@ fails. It also fails when onreapp rejects the settlement, for example:
 
 Register the pool on interface 2. Verifiers (CCVs), pool fees and faster-than-finality limits
 only exist there. The Router accepts interface 2 only with `WithoutExtendedLookupTable`, so
-2.0 lanes never forward the lookup table's extra entries to a v2 pool. Interface 1 keeps
-working and is the way back, but it drops the pool's own CCVs, pool fees and separate FTF limits.
-Messages already in flight then need only the lane's default CCVs, and faster-than-finality
-sends fail.
+2.0 lanes never forward the lookup table's extra entries to a v2 pool.
+
+**Interface 1 is the way back.** Before going back:
+
+- Register a lookup table with only entries 0–24, in the same Squads transaction as the change of
+  interface: interface 1 [locks every entry](#pool-lookup-table), and interface 2 needs the others
+  until the change.
+- Going back drops the pool's own CCVs, pool fees and separate FTF limits. Messages already in
+  flight then need the CCVs of a v1 pool, which are the lane's default and mandated ones, and
+  faster-than-finality sends fail.
+- The OffRamp rejects a message in flight whose token receiver usage is `UseAsIs`, with
+  `UnsupportedTokenReceiverUseAsIsForPoolV1`. It cannot be executed until interface 2 is restored.
 
 **1.6 lanes work with either setting.** They always call the v1 instructions, which never
 apply the pool's v2 settings, and forward the lookup table's entries. The table must therefore
@@ -80,15 +88,21 @@ read-only placeholder accounts, which upstream's v1 derivation returns.
 own mint and token program, and reads the selected market stats and the mint multisig from
 onreapp's `managed_token` account. The caller has no influence on the result, and a
 change by the boss applies to the next transfer. A caller who swaps accounts afterwards gains
-nothing: as on interface 1, onreapp validates every one it uses. In exchange, `src/onre.rs` repeats onreapp's PDA seeds and the
-leading fields of `ManagedTokenConfig`. A change to either in onreapp needs a pool upgrade.
-The lookup table does go stale: 1.6 lanes and interface 1 need a new one when the boss
-selects other market stats or another multisig.
+nothing: as on interface 1, onreapp validates every one it uses. In exchange, `src/onre.rs`
+repeats onreapp's PDA seeds and the leading fields of `ManagedTokenConfig`. A change to either in
+onreapp needs a pool upgrade.
+
+The lookup table does go stale when the boss selects other market stats or another multisig. 1.6
+lanes and interface 1 then need a new one. Interface 2 keeps resolving the right accounts, but
+each one missing from the table adds about 31 bytes to the transaction, so register a new table
+there too.
 
 ### What an operator configures for interface 2
 
 Needed before `set_pool_interface_implementation`:
 
+- **For mainnet: ask Chainlink which default and mandated CCVs the production lane has, in both
+  directions, before choosing interface 2.** A send has room for only one CCV (see below).
 - The [lookup table entries](#pool-lookup-table) from index 25.
 - The pool's fee vault: for each fee token the lane accepts (such as wrapped SOL and LINK), the
   ATA of `PDA(["fee_vault", mint], pool_program)`. On interface 2 the Router pays the pool's
@@ -106,10 +120,20 @@ Optional, per remote chain. The pool `owner` sets the first three together with
 | `token_transfer_fee_config` | disabled; the FeeQuoter's token fee applies and no ONyc is withheld | flat fees, basis-point fees and `dest_gas_overhead` |
 | FTF rate limits (`init_chain_config_override`, `set_chain_config_override_rate_limit`) | the lane's normal buckets | separate, usually tighter, limits if faster finality is allowed |
 
-- **An extra outbound CCV probably does not fit.** A send on interface 2 locks 61 accounts, and
-  Solana allows 64 per transaction (the feature that raises it to 128 was inactive on mainnet
-  and devnet on 2026-12-31). A second committee verifier adds about five. Lookup tables do not
-  help. Measure a send before configuring one, also as a threshold CCV.
+- **A second outbound CCV does not fit.** A send on interface 2 locks 61 accounts, and Solana
+  allows 64 per transaction (the feature that raises it to 128 was inactive on mainnet and devnet
+  on 2026-12-31). Each committee verifier costs five: its program, config, signer PDA, remote-chain
+  account and fee vault ATA. A second one makes 66, and lookup tables do not help. These sends fail:
+  - all of them, if Chainlink adds a second default CCV or mandates one besides the default;
+  - those where the user names a CCV other than the default, because the pool still requires the
+    default;
+  - those of at least `threshold_amount`, if the owner sets an outbound threshold CCV. The pool
+    accepts one only on top of a CCV in `outbound_ccvs`, so large transfers need two;
+  - those from a Squads vault, which adds about five accounts of its own (an estimate: the Squads
+    program, multisig, proposal, transaction and executing member).
+
+  A single CCV in `outbound_ccvs` replaces the lane's default, so it fits unless the lane also
+  mandates another.
 - **Inbound finality is not checked on Solana.** `allowed_finality_config` covers only sends. The
   source chain's pool decides whether transfers to Solana may be faster than finality.
 - `init_chain_config_v2` takes all three settings. Leave the ones without a decision at zero
@@ -117,7 +141,9 @@ Optional, per remote chain. The pool `owner` sets the first three together with
 - `token_transfer_fee_config` replaces the FeeQuoter's values as a whole when it is enabled, so
   `dest_gas_overhead` must then cover the destination mint, including its BUFFER accrual.
 - A basis-point fee is taken in ONyc and kept in the fee vault. It is not burned, so it stays
-  in the Solana supply.
+  in the Solana supply. It needs the fee vault's ATA for ONyc itself, besides those for the fee
+  tokens. `init_chain_config_v2` creates it. Check that it exists before enabling the fee: without
+  it, sends fail with `MissingFeeVaultTokenAccount`.
 - The normal rate limits (`set_chain_rate_limit`) apply on both interfaces and are also the
   owner's decision. Without them bridge mints are not capped.
 
@@ -281,8 +307,8 @@ makes transactions smaller.
 | 19 | per-mint BUFFER reserve ATA | yes |
 | 20 | per-mint management-fee ATA | yes |
 | 21 | per-mint performance-fee ATA | yes |
-| 22 | selected `market_stats`; any writable account if none is selected | yes |
-| 23 | legacy `["market_stats"]` for ONyc; otherwise the onreapp program id (= `None`) | yes for ONyc |
+| 22 | selected `market_stats`; if none is selected, the legacy `["market_stats"]` | yes |
+| 23 | legacy `["market_stats"]`, for every mint | yes |
 | 24 | `["supply_exclusions", mint]` | no |
 | 25 | the pool program's `["__event_authority"]` PDA | no |
 | 26 | the lane's v2 chain config, `["ccip_tokenpool_chainconfig_2_0", selector, mint]` | no |
@@ -293,26 +319,49 @@ how the transfer uses the account: 1.6 lanes and interface 1 reject a transfer t
 entry whose bit is not set. So do not add the lane's v1 chain config, which every transfer
 writes to.
 
+The table for interface 1 and 1.6 lanes and the v2 resolver use the same accounts. onreapp reads
+entry 23 only for ONyc. For other mints the resolver still returns the legacy account as writable,
+although onreapp would also accept its own program ID (= `None`) there.
+
 Entries 25 and up are for interface 2, under the pool program. `selector` is the remote chain's,
-as a little-endian `u64`. Repeat 26 and 27 for each further remote chain. Without them an inbound transfer from Ethereum was about
-1,250 bytes, over the 1,232-byte transaction limit. The PDAs do not have to exist yet.
+as a little-endian `u64`. Repeat 26 and 27 for each further remote chain. Without them an inbound
+transfer from Ethereum was about 1,250 bytes, over the 1,232-byte transaction limit. The PDAs do
+not have to exist yet.
+
+On interface 2 the extra entries cost no account locks. Interface 1 forwards every entry, so there
+they cost 3 locks for the first remote chain and 2 for each further one. A send then locks 59
+accounts with one chain, 61 with two, 63 with three and 65 with four, which is over the limit of 64.
+With entries 0–24 only, it locks 56. 1.6 lanes forward every entry too, whichever interface is
+registered.
 
 Measured by the [local mainnet integration test](DEVNET.md#local-mainnet-integration-test) for
 1 ONyc with one verifier signature. Compute varies by a few thousand units between runs:
 
 | Transfer | Interface | Bytes | Static accounts | Lookup accounts | Compute units |
 |---|---|---|---|---|---|
-| Ethereum → Solana | 1 | 1,150 | 9 | 36 | 320,775 |
-| Ethereum → Solana | 2 | 1,158 | 9 | 39 | 342,826 |
-| Solana → Ethereum | 1 | 669 | 7 | 49 | 402,611 |
-| Solana → Ethereum | 2 | 743 | 9 | 52 | 465,219 |
+| Ethereum → Solana | 1, entries 0–24 | 1,150 | 9 | 36 | 322,275 |
+| Ethereum → Solana | 2, entries 0–27 | 1,158 | 9 | 39 | 345,826 |
+| Ethereum → Solana | 1, entries 0–27 | 1,156 | 9 | 39 | 328,736 |
+| Solana → Ethereum | 1, entries 0–24 | 669 | 7 | 49 | 402,611 |
+| Solana → Ethereum | 2, entries 0–27 | 743 | 9 | 52 | 465,219 |
+| Solana → Ethereum | 1, entries 0–27 | 675 | 7 | 52 | 405,494 |
 
-Static and lookup accounts together count toward the limit of 64 account locks. The inbound
-sizes assume that Chainlink's OffRamp lookup table lists the verifier's program, config and
-source-chain accounts, which the test adds to its own table. Without them a message is about 93
-bytes larger and does not fit inline on either interface. Each further verifier signature adds 64
-bytes, so there is room for one more at best. Larger messages need the OffRamp's buffered
-execution.
+Static and lookup accounts together count toward the limit of 64 account locks.
+
+**The inbound sizes are a best case.** These are estimates of what production adds:
+
+- In the test the token receiver also pays for the transaction. With a separate relayer, the
+  receiver's wallet is one more static account when the message asks for its ATA to be created, as
+  the test's does. That makes about 1,190 bytes on interface 2.
+- The test lists the verifier's program, config and source-chain account in its own OffRamp lookup
+  table. If Chainlink's table does not, add about 93 bytes, which does not fit inline on either
+  interface.
+- A second verifier signature adds 64 bytes, and does not fit inline with a separate relayer.
+- An inbound pool CCV does not fit inline either. A second verifier brings its own accounts and
+  signatures. One that replaces the lane's default needs its accounts in the OffRamp's table.
+
+Larger messages need the OffRamp's buffered execution. It has not been tested with the settlement.
+Test it with a separate payer before mainnet.
 
 ## Unverified
 
@@ -328,8 +377,8 @@ execution.
   Chainlink's FeeQuoter or from the pool's `dest_gas_overhead`, and is not checked.
 - **CPI depth.** Offramp or router (1) → pool (2) → onreapp (3) → token program (4).
   Verify this call stack on the target cluster.
-- **Interface 2 features.** The round trip on interface 2 uses the defaults. Pool CCVs, pool fees,
-  faster-than-finality limits and buffered execution are not tested with the settlement.
+- **Interface 2 features.** The round trip on interface 2 uses the defaults. Pool CCVs, pool fees
+  and faster-than-finality limits are not tested with the settlement.
 - **Other mints on interface 2.** The round trip covers ONyc. For Token-2022 mints, and for
   managed tokens without selected market stats or a multisig, only the resolved addresses are
   tested.
@@ -337,5 +386,10 @@ execution.
   (see "Pool lookup table").
 - **1.6 lanes on interface 2.** A send is only simulated, with the 2.1.1 Router's 1.6 instruction.
   Execution on the 1.6 OffRamp is checked only against its source.
+- **Buffered execution.** Test it with the settlement and with a payer that is not the token
+  receiver before mainnet (see "Pool lookup table").
+- **The production lane's CCVs.** Interface 2 sends work only with a single outbound CCV (see "What
+  an operator configures for interface 2"). Ask Chainlink for the list.
 - **Account locks.** The execute transaction locks 15 more accounts, minus duplicates. A wallet or
-  program that adds more than three accounts to an interface 2 send exceeds the limit of 64.
+  program that adds more than three accounts to an interface 2 send, such as Squads, exceeds the
+  limit of 64.
