@@ -246,7 +246,7 @@ pub fn resolve_settlement_accounts(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The pool signer PDA, an immutable signer of the mint multisig, derives from this ID.
@@ -335,5 +335,169 @@ mod tests {
         with_accounts(&keys[..SETTLE_ACCOUNTS], |infos| {
             assert!(settlement_run(infos).is_err());
         });
+    }
+
+    /// The pool's per-mint config, as the resolver reads it.
+    pub(crate) fn pool_config(mint: Pubkey) -> BaseConfig {
+        BaseConfig {
+            token_program: anchor_spl::token::ID,
+            mint,
+            decimals: 9,
+            pool_signer: find(&[POOL_SIGNER_SEED, mint.as_ref()], crate::ID),
+            pool_token_account: Pubkey::new_unique(),
+            owner: Pubkey::new_unique(),
+            proposed_owner: Pubkey::default(),
+            rate_limit_admin: Pubkey::new_unique(),
+            router_onramp_authority: Pubkey::new_unique(),
+            router: Pubkey::new_unique(),
+            rebalancer: Pubkey::default(),
+            can_accept_liquidity: false,
+            list_enabled: false,
+            allow_list: vec![],
+            rmn_remote: Pubkey::new_unique(),
+        }
+    }
+
+    /// An onreapp managed token account, with its discriminator and trailing fields.
+    pub(crate) fn managed_token_data(
+        managed_mint: Pubkey,
+        market_stats: Pubkey,
+        mint_multisig: Pubkey,
+    ) -> Vec<u8> {
+        let mut data = vec![0xaa; 8];
+        ManagedToken {
+            managed_mint,
+            _decimals: 9,
+            _enabled: true,
+            _max_supply: u64::MAX,
+            _max_mint_amount: u64::MAX,
+            _bump: 255,
+            market_stats,
+            mint_multisig,
+        }
+        .serialize(&mut data)
+        .unwrap();
+        // The offsets of market_stats and mint_multisig in onreapp's account.
+        assert_eq!(data[59..91], market_stats.to_bytes());
+        assert_eq!(data[91..123], mint_multisig.to_bytes());
+        data.extend_from_slice(&[0xbb; 32 + 96]); // bridge_settler and reserved
+        data
+    }
+
+    /// Resolves with a managed token account of the given address, owner and data.
+    fn resolve(
+        config: &BaseConfig,
+        key: Pubkey,
+        owner: Pubkey,
+        mut data: Vec<u8>,
+    ) -> Result<Vec<CcipAccountMeta>> {
+        let mut lamports = 1;
+        let account = AccountInfo::new(&key, false, false, &mut lamports, &mut data, &owner, false);
+        resolve_settlement_accounts(config, Some(&account))
+    }
+
+    /// The documented run (README, "Pool lookup table"): address and writability in order.
+    fn expected_run(
+        config: &BaseConfig,
+        market_stats: Pubkey,
+        multisig: Pubkey,
+    ) -> [(Pubkey, bool); 15] {
+        let mint = config.mint;
+        let pda = |seeds: &[&[u8]]| Pubkey::find_program_address(seeds, &ONREAPP_PROGRAM_ID).0;
+        let ata = |seed: &[u8]| {
+            let vault = pda(&[seed, mint.as_ref()]);
+            let seeds = [vault.as_ref(), config.token_program.as_ref(), mint.as_ref()];
+            Pubkey::find_program_address(&seeds, &anchor_spl::associated_token::ID).0
+        };
+        [
+            (ONREAPP_PROGRAM_ID, false),
+            (pda(&[b"state"]), false),
+            (pda(&[b"managed_token", mint.as_ref()]), false),
+            (mint, true),
+            (pda(&[b"mint_authority"]), false),
+            (multisig, false),
+            (config.token_program, false),
+            (pda(&[b"buffer", mint.as_ref()]), true),
+            (pda(&[b"pricer", mint.as_ref(), &[0; 9]]), false),
+            (ata(b"buffer_reserve"), true),
+            (ata(b"buffer_management"), true),
+            (ata(b"buffer_performance"), true),
+            (market_stats, true),
+            (pda(&[b"market_stats"]), true),
+            (pda(&[b"supply_exclusions", mint.as_ref()]), false),
+        ]
+    }
+
+    fn assert_run(resolved: &[CcipAccountMeta], expected: &[(Pubkey, bool)]) {
+        let found: Vec<_> = resolved.iter().map(|a| (a.pubkey, a.is_writable)).collect();
+        assert_eq!(found, expected);
+        assert!(resolved.iter().all(|a| !a.is_signer));
+    }
+
+    /// Pins the resolver's output, and that [`settle_buffer`] takes exactly that output.
+    #[test]
+    fn the_resolver_returns_the_run_settle_buffer_consumes() {
+        for token_program in [anchor_spl::token::ID, anchor_spl::token_2022::ID] {
+            let mut config = pool_config(Pubkey::new_unique());
+            config.token_program = token_program;
+            let (stats, multisig) = (Pubkey::new_unique(), Pubkey::new_unique());
+            let resolved = resolve(
+                &config,
+                managed_token_address(&config.mint),
+                ONREAPP_PROGRAM_ID,
+                managed_token_data(config.mint, stats, multisig),
+            )
+            .unwrap();
+            assert_run(&resolved, &expected_run(&config, stats, multisig));
+
+            let keys: Vec<Pubkey> = resolved.iter().map(|a| a.pubkey).collect();
+            with_accounts(&keys, |infos| {
+                let (program, accounts) = settlement_run(infos).unwrap();
+                assert_eq!(program.key(), keys[0]);
+                let consumed: Vec<Pubkey> = accounts.iter().map(|a| a.key()).collect();
+                assert_eq!(consumed, keys[1..]);
+                assert_eq!(accounts[MANAGED_MINT].key(), config.mint);
+                assert_eq!(accounts[TOKEN_PROGRAM].key(), token_program);
+            });
+        }
+    }
+
+    #[test]
+    fn unset_managed_token_references_resolve_to_what_onreapp_accepts() {
+        let config = pool_config(Pubkey::new_unique());
+        let resolved = resolve(
+            &config,
+            managed_token_address(&config.mint),
+            ONREAPP_PROGRAM_ID,
+            managed_token_data(config.mint, Pubkey::default(), Pubkey::default()),
+        )
+        .unwrap();
+        // Any writable account, and Anchor's `None`.
+        let legacy_stats = find(&[b"market_stats"], ONREAPP_PROGRAM_ID);
+        assert_run(
+            &resolved,
+            &expected_run(&config, legacy_stats, ONREAPP_PROGRAM_ID),
+        );
+    }
+
+    #[test]
+    fn only_the_pool_mints_managed_token_resolves() {
+        let config = pool_config(Pubkey::new_unique());
+        let other = Pubkey::new_unique();
+        let address = managed_token_address(&config.mint);
+        let data = |mint| managed_token_data(mint, Pubkey::new_unique(), Pubkey::new_unique());
+
+        assert!(resolve(&config, address, ONREAPP_PROGRAM_ID, data(config.mint)).is_ok());
+        assert!(resolve_settlement_accounts(&config, None).is_err());
+        // Another mint's managed token, a look-alike of another program, another mint's data.
+        let others = managed_token_address(&other);
+        assert!(resolve(&config, others, ONREAPP_PROGRAM_ID, data(other)).is_err());
+        assert!(resolve(&config, address, other, data(config.mint)).is_err());
+        assert!(resolve(&config, address, ONREAPP_PROGRAM_ID, data(other)).is_err());
+        // Not created yet, or cut short.
+        assert!(resolve(&config, address, Pubkey::default(), vec![]).is_err());
+        assert!(resolve(&config, address, ONREAPP_PROGRAM_ID, vec![]).is_err());
+        let short = data(config.mint)[..122].to_vec();
+        assert!(resolve(&config, address, ONREAPP_PROGRAM_ID, short).is_err());
     }
 }

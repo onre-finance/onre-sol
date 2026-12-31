@@ -145,4 +145,117 @@ mod tests {
             BurnMintCpiResolutionInputs::ReleaseOrMintWithMint
         ));
     }
+
+    /// Runs resolution as the router and the OffRamp do: start with the pool's `State`, save the
+    /// returned accounts, and ask again with the requested accounts until no inputs come back.
+    fn resolve_as_ccip(
+        shared: &TokenPoolCpiResolutionInputs,
+        ledger: &[(Pubkey, Pubkey, Vec<u8>)],
+    ) -> Vec<CcipAccountMeta> {
+        let mut inputs = serialize_metadata(shared).unwrap();
+        let mut ask = vec![ledger[0].0];
+        let mut saved = vec![];
+        while !inputs.is_empty() {
+            let infos: Vec<AccountInfo> = ask
+                .iter()
+                .map(|key| {
+                    let (key, owner, data) = ledger.iter().find(|a| a.0 == *key).unwrap().clone();
+                    AccountInfo::new(
+                        Box::leak(Box::new(key)),
+                        false,
+                        false,
+                        Box::leak(Box::new(1)),
+                        data.leak(),
+                        Box::leak(Box::new(owner)),
+                        false,
+                    )
+                })
+                .collect();
+            let mut remaining: &'static [AccountInfo<'static>] = infos.leak();
+            let mut bumps = NestedResolveAccountsStartBumps::default();
+            let accounts = NestedResolveAccountsStart::try_accounts(
+                &crate::ID,
+                &mut remaining,
+                &[],
+                &mut bumps,
+                &mut Default::default(),
+            )
+            .unwrap();
+            let response = nested_resolve_accounts_start(
+                Context::new(&crate::ID, Box::leak(Box::new(accounts)), remaining, bumps),
+                NestedResolveAccountsParams {
+                    caller: Pubkey::new_unique(),
+                    caller_program: Pubkey::new_unique(),
+                    cpi_resolution_inputs: inputs,
+                },
+            )
+            .unwrap();
+            assert!(response.lookup_tables_to_save.is_empty());
+            saved.extend(response.accounts_to_save);
+            ask = response.ask_again_with;
+            inputs = response.next_cpi_resolution_inputs;
+        }
+        saved
+    }
+
+    /// OnRe: both directions end with the BUFFER settlement accounts, after the accounts
+    /// upstream returns.
+    #[test]
+    fn both_directions_resolve_the_settlement_accounts() {
+        use crate::onre::{managed_token_address, resolve_settlement_accounts, tests as onre};
+        use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
+        use anchor_spl::token::spl_token::state::Mint;
+
+        let mint = Pubkey::new_unique();
+        let multisig = Pubkey::new_unique();
+        let config = onre::pool_config(mint);
+        let mut state = vec![];
+        State {
+            version: MAX_POOL_STATE_V,
+            config: config.clone(),
+        }
+        .try_serialize(&mut state)
+        .unwrap();
+        let mut mint_data = vec![0; Mint::LEN];
+        Mint {
+            mint_authority: COption::Some(multisig),
+            decimals: config.decimals,
+            is_initialized: true,
+            ..Default::default()
+        }
+        .pack_into_slice(&mut mint_data);
+        let managed = (
+            managed_token_address(&mint),
+            crate::onre::ONREAPP_PROGRAM_ID,
+            onre::managed_token_data(mint, Pubkey::new_unique(), multisig),
+        );
+        let ledger = [
+            (
+                find(&[POOL_STATE_SEED, mint.as_ref()], crate::ID),
+                crate::ID,
+                state,
+            ),
+            (mint, config.token_program, mint_data),
+            managed.clone(),
+        ];
+        let (key, owner, mut data) = managed;
+        let mut lamports = 1;
+        let info = AccountInfo::new(&key, false, false, &mut lamports, &mut data, &owner, false);
+        let run = resolve_settlement_accounts(&config, Some(&info)).unwrap();
+        let event_cpi = [
+            find(&[b"__event_authority"], crate::ID).readonly(),
+            crate::ID.readonly(),
+        ];
+
+        let inputs = shared_inputs();
+        let burn = resolve_as_ccip(&inputs[0], &ledger);
+        // The fee vault ATA, the event CPI pair and the v2 chain config come first.
+        assert_eq!(burn[1..3], event_cpi);
+        assert_eq!(burn[4..], run);
+
+        let release = resolve_as_ccip(&inputs[1], &ledger);
+        assert_eq!(release[..2], event_cpi);
+        assert_eq!(release[2], multisig.readonly());
+        assert_eq!(release[3..], run);
+    }
 }
