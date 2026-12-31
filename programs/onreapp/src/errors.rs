@@ -352,4 +352,6 @@ pub enum OnreError {
     OfferNotWhitelisted,
     #[msg("ONyc per-mint supply exclusions are configured; use refresh_managed_token_supply_exclusions")]
     LegacySupplyExclusionsRetired,
+    #[msg("Signer is not the managed token's configured bridge settler")]
+    InvalidBridgeSettler,
 }

@@ -111,6 +111,7 @@ fn privileged_instructions_reject_everyone_but_their_authority() {
         let (authority, signer) = match row.authority {
             Authority::Boss => (b(), world.boss()),
             Authority::Worker => (wk(), world.worker()),
+            Authority::BridgeSettler => (world.ccip.pubkey(), world.ccip.insecure_clone()),
         };
 
         // Everyone who is not the authority, including the other trusted roles.
@@ -121,9 +122,10 @@ fn privileged_instructions_reject_everyone_but_their_authority() {
             ("the multisig's other member", world.ccip.insecure_clone()),
             ("the proposed boss", key(NEW_BOSS)),
         ];
-        if row.authority == Authority::Boss {
+        if row.authority != Authority::Worker {
             intruders.push(("the worker", world.worker()));
         }
+        intruders.retain(|(_, intruder)| intruder.pubkey() != authority);
         for (who, intruder) in intruders {
             let mut attempt = world.copy();
             let forged = as_signer(&instructions, &authority, &intruder.pubkey());

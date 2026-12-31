@@ -136,6 +136,7 @@ pub fn burn_managed_token_for_nav_increase(
     refresh_market_stats(
         program_id,
         &a.buffer_accounts,
+        a.buffer_accounts.managed_mint.supply,
         a.market_stats.to_account_info(),
         a.legacy_market_stats
             .as_ref()
