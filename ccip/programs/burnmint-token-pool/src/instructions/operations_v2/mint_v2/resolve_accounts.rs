@@ -27,7 +27,13 @@ pub fn start(
     ctx: Context<NestedResolveAccountsStart>,
     _release_or_mint: &ReleaseOrMintInV2,
 ) -> Result<NestedResolveAccountsResponse> {
-    resolve_start(ctx.accounts.state.key(), ctx.accounts.state.config.mint)
+    let mint = ctx.accounts.state.config.mint;
+    let mut response = resolve_start(ctx.accounts.state.key(), mint)?;
+    // OnRe: stage two also reads the managed token.
+    response
+        .ask_again_with
+        .push(crate::onre::managed_token_address(&mint));
+    Ok(response)
 }
 
 /// Stage two of account resolution for the `release_or_mint_tokens_v2` instruction. The mint that
@@ -35,7 +41,16 @@ pub fn start(
 pub fn with_mint(
     ctx: Context<NestedResolveAccountsStart>,
 ) -> Result<NestedResolveAccountsResponse> {
-    resolve_with_mint(&ctx.accounts.state.config, ctx.remaining_accounts.first())
+    let config = &ctx.accounts.state.config;
+    let mut response = resolve_with_mint(config, ctx.remaining_accounts.first())?;
+    // OnRe: the BUFFER settlement accounts, resolved from the managed token after the mint.
+    response
+        .accounts_to_save
+        .extend(crate::onre::resolve_settlement_accounts(
+            config,
+            ctx.remaining_accounts.get(1),
+        )?);
+    Ok(response)
 }
 
 fn resolve_start(state: Pubkey, mint: Pubkey) -> Result<NestedResolveAccountsResponse> {

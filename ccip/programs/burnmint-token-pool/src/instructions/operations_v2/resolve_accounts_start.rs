@@ -27,6 +27,9 @@ pub enum BurnMintCpiResolutionInputs {
     /// Stage two of `release_or_mint_tokens_v2`'s resolution. The mint that stage one asked for is
     /// now among the resolver's accounts, so its mint authority can be read.
     ReleaseOrMintWithMint,
+    /// OnRe: stage two of `lock_or_burn_tokens_v2`'s resolution. The onreapp managed token that
+    /// stage one asked for is now among the resolver's accounts.
+    LockOrBurnWithManagedToken,
 }
 
 impl From<TokenPoolCpiResolutionInputs> for BurnMintCpiResolutionInputs {
@@ -66,6 +69,9 @@ pub fn nested_resolve_accounts_start(
         }
         BurnMintCpiResolutionInputs::ReleaseOrMintWithMint => {
             mint_v2::resolve_accounts::with_mint(ctx)
+        }
+        BurnMintCpiResolutionInputs::LockOrBurnWithManagedToken => {
+            burn_v2::resolve_accounts::with_managed_token(ctx)
         }
     }
 }

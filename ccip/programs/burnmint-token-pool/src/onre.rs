@@ -19,15 +19,14 @@
 //! The run starts at the first remaining account that is the onreapp program. For the
 //! v1 instructions, CCIP passes every token-pool lookup-table entry after the required
 //! ones as remaining accounts, so the pool's lookup table appends the run. The v2
-//! instructions receive only accounts the pool's resolver returns, and the resolver is
-//! upstream's, which does not return the run: a v2 mint or burn fails with
-//! `MissingSettlementAccounts`. Register the pool with the v1 interface.
+//! instructions receive only accounts the pool's resolver returns, so its last stage
+//! returns the run from [`resolve_settlement_accounts`].
 //!
 //! The pool signer PDA signs as the `settler`, so onreapp's `ManagedTokenConfig` must
 //! name it as `bridge_settler`. Optional onreapp accounts that are absent are passed as
 //! the onreapp program id, Anchor's encoding of `None`. Writability comes from the
-//! token admin registry's writable indexes. onreapp validates every account itself;
-//! the pool checks only the program, mint and token program.
+//! token admin registry's writable indexes (v1) or the resolver (v2). onreapp validates
+//! every account itself; the pool checks only the program, mint and token program.
 //!
 //! On release the mint authority must be a 1-of-N SPL multisig holding both the pool
 //! signer and onreapp's mint-authority PDA (onreapp's `mint_multisig`). The upstream
@@ -39,7 +38,9 @@ use anchor_lang::{
         program::invoke_signed,
     },
 };
-use base_token_pool::constants::POOL_SIGNER_SEED;
+use anchor_spl::associated_token::get_associated_token_address_with_program_id;
+use base_token_pool::{constants::POOL_SIGNER_SEED, state::BaseConfig};
+use ccip_common::resolution::{find, CcipAccountMeta, ToMeta};
 
 /// Compatibility name for callers that import the settlement errors.
 pub use crate::error::CcipBnMTokenPoolError as OnreSettlementError;
@@ -146,6 +147,102 @@ fn settlement_run<'a, 'info>(
         .get(..SETTLE_ACCOUNTS)
         .ok_or(OnreSettlementError::MissingSettlementAccounts)?;
     Ok((&remaining_accounts[start], accounts))
+}
+
+/// The leading fields of onreapp's `ManagedTokenConfig` account, after its discriminator.
+#[derive(AnchorSerialize, AnchorDeserialize)]
+struct ManagedToken {
+    managed_mint: Pubkey,
+    _decimals: u8,
+    _enabled: bool,
+    _max_supply: u64,
+    _max_mint_amount: u64,
+    _bump: u8,
+    /// `Pubkey::default()` when none is selected.
+    market_stats: Pubkey,
+    /// `Pubkey::default()` when the mint-authority PDA mints directly.
+    mint_multisig: Pubkey,
+}
+
+/// onreapp's `ManagedTokenConfig` PDA for the mint.
+pub fn managed_token_address(mint: &Pubkey) -> Pubkey {
+    find(&[b"managed_token", mint.as_ref()], ONREAPP_PROGRAM_ID)
+}
+
+/// The run of accounts [`settle_buffer`] consumes, for the v2 account resolver. Every
+/// address derives from the pool's own mint and token program, except the market stats and
+/// the mint multisig, which onreapp stores in the mint's managed token.
+pub fn resolve_settlement_accounts(
+    config: &BaseConfig,
+    managed_token: Option<&AccountInfo>,
+) -> Result<Vec<CcipAccountMeta>> {
+    let managed_token = managed_token.ok_or(OnreSettlementError::MissingSettlementAccounts)?;
+    let mint = config.mint;
+    require_keys_eq!(
+        managed_token.key(),
+        managed_token_address(&mint),
+        OnreSettlementError::InvalidSettlementAccounts
+    );
+    require_keys_eq!(
+        *managed_token.owner,
+        ONREAPP_PROGRAM_ID,
+        OnreSettlementError::InvalidSettlementAccounts
+    );
+    let ManagedToken {
+        managed_mint,
+        market_stats,
+        mint_multisig,
+        ..
+    } = {
+        let data = managed_token.try_borrow_data()?;
+        let mut fields = data
+            .get(8..)
+            .ok_or(OnreSettlementError::InvalidSettlementAccounts)?;
+        ManagedToken::deserialize(&mut fields)?
+    };
+    require_keys_eq!(
+        managed_mint,
+        mint,
+        OnreSettlementError::InvalidSettlementAccounts
+    );
+
+    let pda = |seeds: &[&[u8]]| find(seeds, ONREAPP_PROGRAM_ID);
+    let vault = |seed: &[u8]| {
+        get_associated_token_address_with_program_id(
+            &pda(&[seed, mint.as_ref()]),
+            &mint,
+            &config.token_program,
+        )
+    };
+    let or = |address: Pubkey, absent: Pubkey| {
+        if address == Pubkey::default() {
+            absent
+        } else {
+            address
+        }
+    };
+    // onreapp requires this one for ONyc and ignores it for other mints. It also stands in
+    // for unselected market stats, where onreapp takes any writable account.
+    let legacy_market_stats = pda(&[b"market_stats"]);
+
+    Ok(vec![
+        ONREAPP_PROGRAM_ID.readonly(),
+        pda(&[b"state"]).readonly(),
+        managed_token.key().readonly(),
+        mint.writable(),
+        pda(&[b"mint_authority"]).readonly(),
+        or(mint_multisig, ONREAPP_PROGRAM_ID).readonly(),
+        config.token_program.readonly(),
+        pda(&[b"buffer", mint.as_ref()]).writable(),
+        // The canonical Pricer: denomination USD (0), instance 0.
+        pda(&[b"pricer", mint.as_ref(), &[0], &0u64.to_le_bytes()]).readonly(),
+        vault(b"buffer_reserve").writable(),
+        vault(b"buffer_management").writable(),
+        vault(b"buffer_performance").writable(),
+        or(market_stats, legacy_market_stats).writable(),
+        legacy_market_stats.writable(),
+        pda(&[b"supply_exclusions", mint.as_ref()]).readonly(),
+    ])
 }
 
 #[cfg(test)]
