@@ -130,7 +130,8 @@ Not before step 19: legacy instructions only mint directly, so with a multisig t
         - Before step 27, verify the upgrade authority, `owner`, empty `proposed_owner`, `rate_limit_admin`, `router` and `rmn_remote`.
         - Open point: on mainnet the boss and the upgrade authority are vaults of different multisigs. The pool's `set_router` and `set_rmn` need one signer that is both upgrade authority and `owner`, and the upgrade multisig's 6-hour time lock then also applies to pool initialization.
     3. Check that every client already passes the multisig (step 12). Saved `mint_to` Squads transactions must pass it too.
-    4. Set the pool signer with `set_managed_token_bridge_settler` and register the pool lookup table with the accounts needed for bridge settlement.
+    4. Set the pool signer with `set_managed_token_bridge_settler` and register the pool lookup table with the accounts needed for bridge settlement ([indexes and writable bits](../ccip/README.md#pool-lookup-table)).
+    5. Register the pool on interface 2 (`set_pool_interface_implementation`, `WithoutExtendedLookupTable`). Before that, create the pool's fee vault ATA for each fee token, and decide on CCVs, allowed finality, pool fees and rate limits: [what to configure and the defaults](../ccip/README.md#what-an-operator-configures-for-interface-2). The same registration serves CCIP 1.6 lanes.
 27. Make the switch in **one** Squads transaction, in this order:
     1. `transfer_mint_authority_to_boss`: PDA → boss (the Squads vault).
     2. SPL Token `set_authority` (`MintTokens`), signed by the boss: boss → multisig.

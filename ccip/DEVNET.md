@@ -36,7 +36,8 @@ Snapshot taken on 2026-12-21 at Base Sepolia block `74638298` and Solana Devnet 
 - [ ] **Base remote.** As Base pool owner, use `applyChainUpdates` for Solana selector `16423721717087811551`. Encode the Solana mint and the Solana per-mint pool config PDA as 32-byte values decoded from their base58 addresses. Use the config PDA as the remote pool value, and use the mint as the remote token value.
 - [ ] **Solana remote.** As Solana pool owner, call `init_chain_remote_config` for Base selector `10344971235874465080` with the 32-byte ABI-encoded mONyc address (12 leading zero bytes followed by the 20-byte address), 9 remote decimals and an empty remote pool list. Then use `append_remote_pool_addresses` with the raw 20-byte Base pool address. On 1.6 lanes the DON supplies the raw 20-byte source pool address. On 2.0 lanes the OffRamp normalizes the padded source pool address to 20 bytes before calling the pool's legacy interface. Read both pools' remote token and remote pool values back and compare the bytes. [OffRamp source pool normalization](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/programs/ccip-offramp/src/instructions/execute/token_transfer.rs#L293-L305) · [Upstream OffRamp fixture](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/tests/ccip/offramp_test.go#L1292-L1305)
 - [ ] **Rate limits.** Configure and read back inbound and outbound buckets on both pools. Base configures them in `applyChainUpdates` or the pool's rate-limit setter. Solana uses `set_chain_rate_limit`. Use agreed devnet capacities and refill rates in 9-decimal base units, with the smoke-test amount within both the source outbound and destination inbound capacity.
-- [ ] **Solana ALT and registration.** Populate the pool ALT with Chainlink's indices 0–9, followed by the OnRe accounts at exact indices 10–24. Preserve repeated addresses, including the mint and token program. Check the actual table addresses and order on-chain once the extension is active. As registry admin, call router `set_pool` with the ALT and writable indexes `[4,7,13,17,19,20,21,22,23]` for this ONyc mint. Read back the ALT and bitmap and verify pool interface **1 / NoResolution**. Interface 1 forwards the settlement accounts on the target lanes. [Upstream ALT order](https://docs.chain.link/ccip/v1/svm/tutorials/cross-chain-tokens/production-multisig-tutorial#step-4-create-address-lookup-table) · [Pinned v1 pool writable indexes](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/utils/tokens/tokenpool.go#L157) · [OnRe ALT indices](README.md#pool-lookup-table)
+- [ ] **Solana ALT and registration.** Populate the pool ALT with Chainlink's indices 0–9, followed by the OnRe accounts at exact indices 10–24. Preserve repeated addresses, including the mint and token program. Check the actual table addresses and order on-chain once the extension is active. As registry admin, call router `set_pool` with the ALT and writable indexes `[4,7,13,17,19,20,21,22,23]` for this ONyc mint. Append the interface 2 entries from index 25, create the pool's fee vault ATA for each fee token, then call `set_pool_interface_implementation` with interface **2 / WithoutExtendedLookupTable**. Read back the ALT, the bitmap and the interface. At the snapshot both lanes ran CCIP 1.6, which keeps calling the v1 instructions with the ALT's accounts, so indices 10–24 and their writable bits stay required. If interface 2 causes a problem, set interface 1 / NoResolution to go back, which also drops the settings of the next item. [Upstream ALT order](https://docs.chain.link/ccip/v1/svm/tutorials/cross-chain-tokens/production-multisig-tutorial#step-4-create-address-lookup-table) · [Pinned v1 pool writable indexes](https://github.com/smartcontractkit/chainlink-ccip-solana/blob/0d006df653df8e42b432fca13e93c33409ed6a5d/contracts/utils/tokens/tokenpool.go#L157) · [OnRe ALT indices](README.md#pool-lookup-table) · [Pool interface](README.md#pool-interface)
+- [ ] **Interface 2 settings.** Record the owner's decisions on CCVs, allowed finality, pool fees and separate faster-than-finality limits for this lane, or that the defaults stay. Only if something differs from the defaults, call `init_chain_config_v2` as the pool owner (for separate faster-than-finality limits, `init_chain_config_override` and `set_chain_config_override_rate_limit`) and read the accounts back. [Defaults and decisions](README.md#what-an-operator-configures-for-interface-2)
 - [ ] **Base registration.** From the Safe, call `TokenAdminRegistry.setPool(mONyc, basePool)`. Read back the registered pool and verify each chain sees the expected remote configuration, with Solana's pool config PDA on the Base side.
 
 ## 4. Execute and reconcile both directions
@@ -81,7 +82,10 @@ loaded alongside the OnRe pool, version simulations returned `ccip-router 2.1.1`
 `TestOnReMainnetRoundTrip` starts from production state on both chains. It upgrades the
 onreapp deployed on mainnet to your build, runs the ONyc transactions of the
 [transition checklist](../docs/MODULAR_TRANSITION_CHECKLIST.md), then bridges 1 ONyc from
-Ethereum to Solana and back.
+Ethereum to Solana and back with the pool on interface 1. A boss proposal then moves the pool to
+interface 2 and later back to 1, and the round trip runs again after each move. All ramp transactions use CCIP's own account
+resolution, and the test checks which pool instructions ran. On interface 2 it also simulates a
+CCIP 1.6 send.
 
 You need Agave 4.1.2 (`solana` and `solana-test-validator`) and Foundry Anvil 1.10.1 on your
 PATH. The [runner](integration/run.sh) uses Go 1.27.1 and can fetch it on Apple Silicon.
@@ -145,7 +149,7 @@ to extend, so the validator has it deactivated too.
 | 21 | `createUserTokenAccount` refreshes the market stats once |
 | 22 | `enableBufferAccrual`, only `set_managed_token_buffer_settings` |
 | 25 | `assertStartingState` and `assertOnreAccounting`, for the supply and the NAV |
-| 26 | `connectPool` |
+| 26 | `connectPool` on interface 1, then `moveToInterfaceV2` and `returnToInterfaceV1` |
 | 27 | `moveMintAuthorityToMultisig` |
 
 Steps 1 and 24 are client work. The test does not run:
@@ -158,7 +162,7 @@ Steps 1 and 24 are client work. The test does not run:
 
 **BUFFER accrual.** Mainnet's BUFFER has a gross APR of 0, so with production settings no
 transfer would accrue. After the transition a boss proposal sets a 20% gross APR, management
-and performance fees of 100 and 1,000 basis points, and no high-water mark. Both transfers
+and performance fees of 100 and 1,000 basis points, and no high-water mark. Every transfer
 must then mint to the reserve and to both fee vaults.
 
 All transactions go to the two loopback nodes. The public RPCs only serve reads. Use section 4
